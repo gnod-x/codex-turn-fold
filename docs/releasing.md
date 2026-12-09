@@ -3,6 +3,7 @@
 发行版本从 `0.2.0` 开始，原单入口实现为 `0.1.0-local.1`。
 正式仓库为 <https://github.com/gnod-x/codex-turn-fold>，模块路径为 `github.com/gnod-x/codex-turn-fold`。
 独立程序版本和插件来源元数据均在构建时注入；从源码构建与发行包不需要 CLIProxyAPI 服务运行。
+构建显式使用 `-buildvcs=false`，避免容器挂载源码时 Git 所有权检查影响编译；发行提交通过 Git 标签和 GitHub 工作流记录追溯。
 
 ## 本地验收
 

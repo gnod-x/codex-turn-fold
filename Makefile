@@ -17,13 +17,13 @@ all: build plugin
 
 build:
 	mkdir -p "$(BUILD_DIR)"
-	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -mod=vendor -trimpath \
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -mod=vendor -trimpath -buildvcs=false \
 		-ldflags '-s -w -X github.com/gnod-x/codex-turn-fold/internal/buildinfo.Version=$(VERSION)' \
 		-o "$(PROXY_OUTPUT)" ./cmd/codex-turn-fold
 
 plugin:
 	mkdir -p "$(BUILD_DIR)"
-	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -mod=vendor -trimpath \
+	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -mod=vendor -trimpath -buildvcs=false \
 		-buildmode=c-shared \
 		-ldflags '-s -w -X main.pluginVersion=$(VERSION) -X main.pluginRepository=$(PLUGIN_REPOSITORY)' \
 		-o "$(PLUGIN_OUTPUT)" ./cmd/cliproxy-plugin
