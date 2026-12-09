@@ -1,0 +1,104 @@
+# codex-turn-fold
+
+[简体中文](README.md)
+
+Deterministically archive older OpenAI Responses turns while keeping recent
+messages and tool calls in their native format. The same folding engine powers
+two entry points:
+
+- A standalone HTTP/SSE proxy that connects directly to any compatible Responses
+  API base URL. It does not require CLIProxyAPI at runtime.
+- A CLIProxyAPI C ABI request-interceptor plugin.
+
+No extra model calls, embeddings or persistent database are required.
+
+## Standalone proxy
+
+Download a standalone archive from [Releases](https://github.com/gnod-x/codex-turn-fold/releases),
+or build with Go 1.26.10+:
+
+```bash
+make build
+./dist/codex-turn-fold -upstream https://api.openai.com/v1
+```
+
+Point your client at `http://127.0.0.1:8186/v1`. In this minimal mode, client
+Authorization is forwarded and the default folding allowlist is `[gpt-6.1-sol]`.
+Use [examples/proxy.yaml](examples/proxy.yaml) to select other models, set a fixed
+upstream API key through an environment variable, or configure a separate local
+access key. Explicit `models: []` enables all models except `skip_models`.
+
+```bash
+cp examples/proxy.yaml config.yaml
+./dist/codex-turn-fold -config config.yaml -check
+./dist/codex-turn-fold -config config.yaml
+```
+
+The example reads `OPENAI_API_KEY` from the environment. API keys do not belong
+in the YAML file. Optional `-client-key-env TURN_FOLD_PROXY_KEY` authenticates
+clients locally and keeps that credential separate from the upstream API key.
+Non-loopback listeners require local authentication.
+
+The upstream URL includes its API prefix. For example, `/v1/responses` maps to
+`https://api.openai.com/v1/responses` without duplicating `/v1`.
+See the [Codex provider example](examples/codex.toml) and the
+[systemd user service](examples/codex-turn-fold.service).
+
+## CLIProxyAPI plugin
+
+Download a matching plugin release, or run `make plugin` with a C compiler.
+Install `dist/codex-turn-fold.so` in the gateway plugin directory and merge
+[examples/cliproxyapi.yaml](examples/cliproxyapi.yaml) into the existing gateway
+configuration. Restart according to your deployment procedure.
+See [plugin integration](docs/cliproxyapi.md). Use one folding entry point per
+request chain to keep its boundaries predictable.
+
+## Behavior and limitations
+
+At 80 contiguous model-output blocks, the first 65 blocks become a frozen text
+archive. The most recent 15 blocks remain native. At 144 blocks one archive is
+kept, with a 79-block native tail; at 145 blocks there are two archives and a
+15-block native tail. Consecutive assistant, reasoning and tool-call items form
+one model-output block. Tool results and other non-model items end that block.
+
+Archives preserve readable tool calls/results, stable prefixes, and UTF-8-safe
+head/tail truncation. Default limits are 16 KiB per old tool input/output and
+64 KiB per old message. Encrypted reasoning is discarded from old archives;
+images and binary payloads become placeholders. This is lossy and controls
+native turn count: it does not guarantee fewer tokens or a larger context window.
+Archived system/developer messages become ordinary text; messages before the
+first model-output block retain their original roles.
+
+- Folding applies only to POST Responses requests with a complete `input` array.
+  Invalid JSON, excluded models and short histories pass through unchanged.
+- `previous_response_id` and `conversation` requests pass through unchanged;
+  server-side history cannot be reconstructed by this proxy.
+- HTTP JSON and SSE are supported, including prompt flushing, terminal events,
+  upstream errors, response trailers and downstream cancellation. Generation
+  requests are not retried at the application layer.
+- WebSocket upgrades return 501; compressed Responses request bodies return 415.
+- The standalone proxy passes other `/v1/*` APIs through, including
+  `/v1/responses/compact`.
+- `/healthz` reports local process health, not upstream model readiness.
+- The standalone proxy does not perform PII redaction. The gateway plugin folds
+  before auth, allowing a separate after-auth redaction plugin to process archives.
+
+The default listener is `127.0.0.1:8186`. Requests are limited to 32 MiB and four
+in-flight requests, including the lifetime of SSE streams. Timeouts for reading
+requests and waiting for response headers default to two minutes. SSE streams
+have no overall write timeout. Standard HTTP proxy environment variables work.
+Logs contain counts and generic errors, not credentials or request bodies.
+
+## Development and releases
+
+Dependencies are vendored. `make check` runs vet and race tests; `make all`
+builds both modes. Standalone builds use CGO=0 and do not import the gateway SDK.
+Python 3 synthetic ABI and dual-mode checks are available in `scripts/`.
+
+GitHub Actions builds standalone archives for Linux/macOS/Windows amd64 and
+arm64, and Linux amd64/arm64 plugin archives using Debian Bookworm. Tag workflows
+verify the project before creating a draft release with licenses and checksums.
+See [release instructions](docs/releasing.md).
+
+[MIT license](LICENSE). Dependency and adapter notices are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

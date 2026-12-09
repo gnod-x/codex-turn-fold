@@ -1,0 +1,132 @@
+# codex-turn-fold
+
+[English](README.en.md)
+
+把 OpenAI Responses 请求中的旧对话轮次折叠成确定性文本归档，保留最近的原生消息和工具调用。提供两种运行方式，共用同一套算法：
+
+| 方式 | 链路 | 运行依赖 |
+| --- | --- | --- |
+| 独立代理 | 客户端 → codex-turn-fold → Responses API 上游 | 一个独立可执行文件 |
+| CLIProxyAPI 插件 | 客户端 → CLIProxyAPI + codex-turn-fold → 上游 | 支持 C ABI 请求拦截插件的 CLIProxyAPI |
+
+不额外调用模型，不需要向量库或持久化数据库。独立模式可以直接连接上游，也可以放在已有 API 网关前。
+
+## 独立启动
+
+从 [Releases](https://github.com/gnod-x/codex-turn-fold/releases) 下载对应系统的 **standalone 包**，解压后运行。也可从源码构建：
+
+```bash
+make build
+./dist/codex-turn-fold -upstream https://api.openai.com/v1
+```
+
+默认监听 `127.0.0.1:8186`，客户端 API base URL 设为 `http://127.0.0.1:8186/v1`。
+此最简方式透传客户端的 `Authorization`，默认仅折叠 `gpt-6.1-sol`。模型白名单和其他参数可通过配置文件调整：
+
+```bash
+cp examples/proxy.yaml config.yaml
+./dist/codex-turn-fold -config config.yaml -check
+./dist/codex-turn-fold -config config.yaml
+```
+
+示例配置使用 `OPENAI_API_KEY` 环境变量提供上游密钥，并显式设置 `models: []`，允许折叠除排除列表以外的所有模型。
+先在自己的环境中设置所需密钥，再执行配置检查；密钥内容不写入配置文件。
+
+若要让客户端使用独立的本地访问密钥，设置 `TURN_FOLD_PROXY_KEY` 环境变量并执行：
+
+```bash
+./dist/codex-turn-fold -config config.yaml -client-key-env TURN_FOLD_PROXY_KEY
+```
+
+此时客户端发送本地密钥，代理换成 `OPENAI_API_KEY` 后转发。配置了本地鉴权、但未配置上游密钥时，本地密钥会被移除，适用于不要求鉴权的本地上游。
+
+`upstream` 填上游 **API base URL**，包括其前缀，例如 `https://api.openai.com/v1` 或 `http://127.0.0.1:8086/v1`。
+客户端 `/v1/responses` 会映射为该 base URL 下的 `/responses`，不会重复拼接 `/v1`。
+不带 `/v1` 的 `/responses`、`/responses/*`、`/models` 也可使用。
+
+更多示例：[完整代理配置](examples/proxy.yaml)、[Codex provider](examples/codex.toml)、[systemd 用户服务](examples/codex-turn-fold.service)。
+使用 Codex 示例前，根据代理的鉴权方式设置 `env_key` 对应的环境变量，并保留你已有的模型选择。
+
+## CLIProxyAPI 插件
+
+下载 [Releases](https://github.com/gnod-x/codex-turn-fold/releases) 中与网关系统、架构相符的 **plugin 包**，或自行构建：
+
+```bash
+make plugin
+```
+
+将 `dist/codex-turn-fold.so` 安装到 CLIProxyAPI 的插件目录，把 [插件配置片段](examples/cliproxyapi.yaml) 合并进已有配置，再按自己的部署方式重启网关。
+插件的鉴权、监听端口和路由均由 CLIProxyAPI 提供，无需再运行独立代理。
+具体步骤、ABI 与 glibc 兼容性见 [插件接入说明](docs/cliproxyapi.md)。
+
+同一请求链路建议只启用一处折叠，以便轮次边界和配置保持明确。
+
+## 折叠规则
+
+默认达到 **80 个模型输出块**时，将最早 **65 块**归档为一条用户消息，最近 15 块保持原生结构。
+连续的 assistant 消息、reasoning 和工具调用算一个模型输出块，遇到用户消息、工具输出等非模型项才结束该块。
+它不是 UI 对话气泡数，也不是 HTTP 请求次数。
+
+| 输入模型输出块 | 归档数 | 保留的原生块 |
+| --- | --- | --- |
+| 79 | 0 | 79 |
+| 80 | 1 | 15 |
+| 85 | 1 | 20 |
+| 144 | 1 | 79 |
+| 145 | 2 | 15 |
+
+每个归档以 `<folded_session_history epoch="N" turns="A-B">` 开头。
+当原始历史前缀相同时，同一归档的 JSON 字节保持一致；这有助于维持稳定请求前缀，不承诺上游缓存命中或计费结果。
+旧工具调用和结果变为可阅读文本；尾部引用已归档调用的孤立工具结果会转成用户消息。
+
+| 折叠配置 | 默认值 | 含义 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否启用折叠 |
+| `models` | `[gpt-6.1-sol]` | 白名单；显式 `[]` 允许所有模型 |
+| `skip_models` | `[codex-auto-review]` | 优先排除的模型或插件请求别名 |
+| `trigger_turns` | `80` | 开始折叠的模型输出块数 |
+| `chunk_turns` | `65` | 每个固定归档包含的块数，须小于触发值 |
+| `max_old_output_bytes` | `16384` | 每项旧工具输出的 UTF-8 字节上限 |
+| `max_old_call_bytes` | `16384` | 每项旧工具参数的 UTF-8 字节上限 |
+| `max_old_message_bytes` | `65536` | 每项旧消息的 UTF-8 字节上限 |
+| `keep_reasoning_summary` | `false` | 是否保留旧 reasoning 的明文摘要 |
+
+字节上限 `0` 表示不截断。截断保留头尾及 UTF-8 边界；默认丢弃归档内的加密 reasoning，图片和二进制替换为占位符。
+归档是一种有损表示，主要控制原生轮次数，**不保证减少 token，也不能突破上游上下文窗口**。
+归档内的旧 system/developer 消息变为普通文本，不再保留原有权限层级；首个模型输出之前的前导消息保持原生结构。
+模型名称匹配不区分大小写。插件同时匹配执行模型及请求别名；独立代理按请求正文的 `model` 匹配，因为它不掌握后续网关的别名解析。
+
+## 协议与边界
+
+- 只折叠 POST `/v1/responses` 或 `/responses` 中的完整 `input` 数组。无效 JSON、非数组输入、未到阈值和不匹配的模型原样透传。
+- 使用 `previous_response_id` 或 `conversation` 的服务端历史模式原样透传；本工具无法访问上游保存的完整历史。
+- 支持 HTTP JSON 和 SSE，保留上游状态码、错误正文、终止事件及响应 trailer；客户端断开时取消上游请求。生成请求不做应用层自动重试。
+- WebSocket 升级返回 `501`；Responses 请求的压缩正文返回 `415`。使用 HTTP/SSE 和未压缩 JSON 请求。
+- 独立代理将 `/v1/responses/compact` 及其他 `/v1/*` API 透传。GET/HEAD `/healthz` 仅表示本地进程可响应，不检测上游模型可用性。
+- 独立代理不包含 PII 脱敏。插件在 before-auth 折叠，仍可配合网关的 after-auth 脱敏插件使用。
+
+代理默认正文上限 32 MiB、并发上限 4，超过时分别返回 `413`、`503`。
+并发槽覆盖完整 SSE 生命周期。默认读取正文和等待上游响应头均为 2 分钟；SSE 无总写入超时。
+非回环监听必须配置本地访问密钥；HTTP 代理可使用标准 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 环境变量。
+运行日志仅记录启动、折叠计数和通用错误，不记录请求正文或密钥。
+
+## 构建、测试与发布
+
+源码构建需要 Go 1.26.10+；插件另需 C 编译器。依赖已 vendor，可完全离线构建。
+独立可执行文件使用 `CGO_ENABLED=0`，其依赖不包含 CLIProxyAPI SDK。
+
+```bash
+make check
+make all
+CGO_ENABLED=0 go test -mod=vendor -timeout 90s ./...
+python3 scripts/verify_plugin.py --plugin dist/codex-turn-fold.so --output dist/plugin-abi.json
+python3 scripts/verify_dual_mode.py --proxy dist/codex-turn-fold --plugin dist/codex-turn-fold.so --output dist/dual-mode.json
+```
+
+测试只使用合成数据和本地 mock 上游。包含 80/144/145 轮边界、确定性归档、工具配对、UTF-8、鉴权隔离、SSE 首帧和断连取消，以及两个二进制入口的字节一致性。
+
+GitHub Actions 提供 CI 和 tag 发行工作流：独立程序输出 Linux/macOS/Windows 的 amd64、arm64 包；插件输出基于 Debian Bookworm 的 Linux amd64、arm64 包。
+发行文件携带许可证和 SHA-256 校验值，tag 工作流先验证，再创建 **draft release**。
+发布步骤与验证范围见 [发布说明](docs/releasing.md)。
+
+本项目采用 [MIT](LICENSE)；第三方依赖与 ABI 适配层声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

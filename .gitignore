@@ -1,0 +1,15 @@
+/dist/
+/config.yaml
+/.env
+/.env.*
+/codex-turn-fold
+/coverage.out
+*.so
+*.dylib
+*.dll
+*.exe
+*.test
+*.log
+*.tar.gz
+*.zip
+__pycache__/

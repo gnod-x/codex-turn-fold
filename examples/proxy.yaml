@@ -1,0 +1,26 @@
+# All secrets are read from environment variables, never from this file.
+listen: 127.0.0.1:8186
+upstream: https://api.openai.com/v1
+upstream_key_env: OPENAI_API_KEY
+
+# Optional: clients authenticate with this key instead of the upstream key.
+# client_key_env: TURN_FOLD_PROXY_KEY
+
+max_body_bytes: 33554432
+max_in_flight: 4
+read_timeout: 2m
+response_header_timeout: 2m
+shutdown_timeout: 15s
+
+fold:
+  enabled: true
+  # Omit models to use [gpt-6.1-sol]. An explicit [] allows every model.
+  models: []
+  skip_models:
+    - codex-auto-review
+  trigger_turns: 80
+  chunk_turns: 65
+  max_old_output_bytes: 16384
+  max_old_call_bytes: 16384
+  max_old_message_bytes: 65536
+  keep_reasoning_summary: false

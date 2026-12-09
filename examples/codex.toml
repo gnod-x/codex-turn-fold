@@ -1,0 +1,10 @@
+# Merge with the existing Codex configuration and select this provider.
+model_provider = "turn_fold"
+
+[model_providers.turn_fold]
+name = "Local turn-fold proxy"
+base_url = "http://127.0.0.1:8186/v1"
+wire_api = "responses"
+# Set this environment variable to the credential expected by the proxy.
+# Without client_key_env, this can be your upstream API key.
+env_key = "TURN_FOLD_PROXY_KEY"

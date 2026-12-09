@@ -1,0 +1,16 @@
+# Merge into your existing CLIProxyAPI configuration; this is not a full config.
+plugins:
+  enabled: true
+  dir: plugins
+  configs:
+    codex-turn-fold:
+      enabled: true
+      models: []
+      skip_models:
+        - codex-auto-review
+      trigger_turns: 80
+      chunk_turns: 65
+      max_old_output_bytes: 16384
+      max_old_call_bytes: 16384
+      max_old_message_bytes: 65536
+      keep_reasoning_summary: false

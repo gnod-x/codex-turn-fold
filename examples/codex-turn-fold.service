@@ -1,0 +1,18 @@
+[Unit]
+Description=Responses history folding proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/codex-turn-fold -config %h/.config/codex-turn-fold/config.yaml
+EnvironmentFile=%h/.config/codex-turn-fold/environment
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077
+MemoryMax=1G
+TasksMax=128
+
+[Install]
+WantedBy=default.target

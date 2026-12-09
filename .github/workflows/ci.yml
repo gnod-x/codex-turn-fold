@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    container: golang:1.26-bookworm
+    env:
+      GOPROXY: "off"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - name: Format, vet and race tests
+        run: make check
+      - name: Build both entry points
+        run: make all
+      - name: Test without CGO
+        run: CGO_ENABLED=0 go test -mod=vendor -timeout 90s ./...
+      - name: Exercise the plugin C ABI
+        run: python3 scripts/verify_plugin.py --plugin dist/codex-turn-fold.so --output dist/plugin-abi.json
+      - name: Compare both built entry points
+        run: python3 scripts/verify_dual_mode.py --proxy dist/codex-turn-fold --plugin dist/codex-turn-fold.so --output dist/dual-mode.json
+      - name: Check standalone dependency boundary
+        shell: bash
+        run: |
+          if CGO_ENABLED=0 go list -mod=vendor -deps ./cmd/codex-turn-fold | grep -q 'github.com/router-for-me/CLIProxyAPI'; then
+            echo 'Standalone binary must not depend on the CLIProxyAPI SDK'
+            exit 1
+          fi
