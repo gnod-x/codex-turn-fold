@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -146,6 +147,13 @@ func Request(body []byte, cfg Config) (Result, bool) {
 			return Result{}, false
 		}
 		outItems = append(outItems, archive)
+		for _, unit := range units[start:end] {
+			for _, item := range unit.items {
+				if hoistAfterArchive(item) {
+					outItems = append(outItems, append(json.RawMessage(nil), item.raw...))
+				}
+			}
+		}
 	}
 	for _, unit := range units[foldedUnits:] {
 		for _, item := range unit.items {
@@ -194,6 +202,38 @@ func classifyInputItem(raw json.RawMessage) inputItem {
 	return item
 }
 
+func hoistAfterArchive(item inputItem) bool {
+	if item.kind == "message" || item.kind == "" {
+		role := stringField(item.obj, "role")
+		return strings.EqualFold(role, "developer") || strings.EqualFold(role, "system")
+	}
+	if item.kind != "agent_message" {
+		return false
+	}
+	hasValue := func(raw json.RawMessage) bool {
+		value := bytes.TrimSpace(raw)
+		return len(value) != 0 && !bytes.Equal(value, []byte("null")) &&
+			!bytes.Equal(value, []byte(`""`)) && !bytes.Equal(value, []byte("[]")) &&
+			!bytes.Equal(value, []byte("{}"))
+	}
+	if hasValue(item.obj["encrypted_content"]) {
+		return true
+	}
+	var content []json.RawMessage
+	if json.Unmarshal(item.obj["content"], &content) == nil {
+		for _, raw := range content {
+			var part map[string]json.RawMessage
+			if json.Unmarshal(raw, &part) != nil {
+				continue
+			}
+			if stringField(part, "type") == "encrypted_content" || hasValue(part["encrypted_content"]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func formatEpoch(units []turnUnit, epochNum, startTurn, endTurn int, cfg Config) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "<folded_session_history epoch=\"%d\" turns=\"%d-%d\">\n", epochNum, startTurn, endTurn)
@@ -209,6 +249,9 @@ func formatEpoch(units []turnUnit, epochNum, startTurn, endTurn int, cfg Config)
 }
 
 func formatItem(b *strings.Builder, item inputItem, cfg Config) {
+	if hoistAfterArchive(item) {
+		return
+	}
 	obj := item.obj
 	kind := item.kind
 	if kind == "" && stringField(obj, "role") != "" {
@@ -231,6 +274,11 @@ func formatItem(b *strings.Builder, item inputItem, cfg Config) {
 		text := extractTextRaw(obj["content"], "[image omitted]")
 		switch role {
 		case "assistant":
+			if strings.TrimFunc(text, func(r rune) bool {
+				return unicode.IsSpace(r) || r == '\u200b' || r == '\u200c' || r == '\u200d' || r == '\ufeff'
+			}) == "" {
+				return
+			}
 			b.WriteString("ASSISTANT: ")
 			b.WriteString(truncateUTF8(text, cfg.MaxOldMessageBytes))
 			b.WriteByte('\n')
@@ -238,15 +286,11 @@ func formatItem(b *strings.Builder, item inputItem, cfg Config) {
 			b.WriteString("USER: ")
 			b.WriteString(truncateUTF8(text, cfg.MaxOldMessageBytes))
 			b.WriteByte('\n')
-		case "developer", "system":
-			b.WriteString(strings.ToUpper(role) + ": ")
-			b.WriteString(truncateUTF8(text, cfg.MaxOldMessageBytes))
-			b.WriteByte('\n')
 		}
 	case "custom_tool_call":
 		fmt.Fprintf(b, "TOOL_CALL %s (call_id=%s):\n%s\n", callName(obj), stringField(obj, "call_id"), truncateUTF8(rawValueText(obj["input"]), cfg.MaxOldCallBytes))
 	case "function_call":
-		fmt.Fprintf(b, "TOOL_CALL %s (call_id=%s):\n%s\n", callName(obj), stringField(obj, "call_id"), truncateUTF8(rawValueText(obj["arguments"]), cfg.MaxOldCallBytes))
+		fmt.Fprintf(b, "TOOL_CALL %s (call_id=%s):\n%s\n", callName(obj), stringField(obj, "call_id"), truncateUTF8(archivedCallArguments(obj), cfg.MaxOldCallBytes))
 	case "function_call_output", "custom_tool_call_output":
 		fmt.Fprintf(b, "TOOL_OUTPUT (call_id=%s):\n%s\n", stringField(obj, "call_id"), truncateUTF8(extractTextRaw(obj["output"], "[image/binary omitted]"), cfg.MaxOldOutputBytes))
 	case "web_search_call", "local_shell_call", "computer_call", "mcp_call":
@@ -263,6 +307,27 @@ func formatItem(b *strings.Builder, item inputItem, cfg Config) {
 		}
 		fmt.Fprintf(b, "[ITEM type=%s]: %s\n", item.kind, truncateUTF8(compactJSON(item.raw), cfg.MaxOldMessageBytes))
 	}
+}
+
+func archivedCallArguments(obj map[string]json.RawMessage) string {
+	text := rawValueText(obj["arguments"])
+	if stringField(obj, "namespace") != "collaboration" && !strings.HasPrefix(stringField(obj, "name"), "collaboration.") {
+		return text
+	}
+	var args map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &args) != nil || args == nil {
+		return text
+	}
+	message := stringField(args, "message")
+	if !strings.HasPrefix(message, "gAAAAAB") || len(message) < 40 {
+		return text
+	}
+	args["message"] = json.RawMessage(`"[encrypted agent message omitted]"`)
+	encoded, err := marshalJSONNoEscape(args)
+	if err != nil {
+		return text
+	}
+	return string(encoded)
 }
 
 func summaryText(obj map[string]json.RawMessage) string {

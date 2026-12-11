@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Preserve archived developer/system messages and encrypted Agent messages as native items after each archive.
+- Omit blank/zero-width assistant placeholders and redact encrypted collaboration message arguments in archives.
+- Include turn/epoch and before/after byte counts in the plugin log message.
+- Keep the standalone and C ABI entry points on the same updated folding algorithm.
+
 ## 0.2.0
 
 - Extract one deterministic folding engine shared by both entry points.

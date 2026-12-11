@@ -31,8 +31,8 @@ Windows/macOS 的交叉编译只能证明可编译，运行行为需要相应平
 ## 本地打包
 
 ```bash
-python3 scripts/package_release.py --kind standalone --os linux --arch amd64 --version v0.2.0 --binary dist/codex-turn-fold
-python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --version v0.2.0 --binary dist/codex-turn-fold.so
+python3 scripts/package_release.py --kind standalone --os linux --arch amd64 --version v0.2.1 --binary dist/codex-turn-fold
+python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --version v0.2.1 --binary dist/codex-turn-fold.so
 ```
 
 生成 `.tar.gz` 或 Windows `.zip` 以及相邻的 `.sha256` 文件。
@@ -46,8 +46,8 @@ python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --versi
 git add .
 git commit -m "Release standalone proxy and CLIProxyAPI plugin"
 git push -u origin main
-git tag -a v0.2.0 -m "codex-turn-fold v0.2.0"
-git push origin v0.2.0
+git tag -a v0.2.1 -m "codex-turn-fold v0.2.1"
+git push origin v0.2.1
 ```
 
 `.github/workflows/ci.yml` 执行离线依赖的检查、构建及 ABI 验证。

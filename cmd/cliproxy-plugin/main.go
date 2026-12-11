@@ -10,7 +10,7 @@ import (
 
 const pluginName = "codex-turn-fold"
 
-var pluginVersion = "0.2.0"
+var pluginVersion = "0.2.1"
 var pluginRepository = "gnod-x/codex-turn-fold"
 
 func buildPlugin(configYAML []byte) (pluginapi.Plugin, error) {

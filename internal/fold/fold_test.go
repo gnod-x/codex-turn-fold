@@ -267,14 +267,26 @@ func TestEasyInputMessagesAndMultipartArchive(t *testing.T) {
 	text := extractTextRaw(archive.obj["content"], "")
 	for _, want := range []string{
 		"ASSISTANT: first\nsecond\n", "USER: easy user\n",
-		"DEVELOPER: easy developer\n", "SYSTEM: easy system\n",
-		"DEVELOPER: typed developer\n", "SYSTEM: typed system\n",
 		"AGENT_MESSAGE (worker -> parent):\nagent first\nagent second\n",
 		"legacy fallback", "output first\n[image/binary omitted]\noutput last",
 		"<call & input>",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("archive missing %q", want)
+		}
+	}
+	for _, want := range []string{"easy developer", "easy system", "typed developer", "typed system"} {
+		foundNative := false
+		for _, raw := range top.Input[2:] {
+			item := classifyInputItem(raw)
+			if extractTextRaw(item.obj["content"], "") == want &&
+				(item.kind == "message" || item.kind == "") &&
+				(strings.EqualFold(stringField(item.obj, "role"), "developer") || strings.EqualFold(stringField(item.obj, "role"), "system")) {
+				foundNative = true
+			}
+		}
+		if !foundNative || strings.Contains(text, want) {
+			t.Errorf("policy item must remain native after its archive: %s", want)
 		}
 	}
 	if strings.Contains(text, "wrong fallback") || strings.Contains(text, "private-image") {
@@ -287,6 +299,89 @@ func TestEasyInputMessagesAndMultipartArchive(t *testing.T) {
 	}
 	if bytes.Contains(result.Body, []byte(`\u003c`)) || bytes.Contains(result.Body, []byte(`\u0026`)) {
 		t.Fatal("output JSON must not HTML escape archives or orphan outputs")
+	}
+}
+
+func TestEncryptedAgentAndBlankAssistant(t *testing.T) {
+	cfg := testConfig()
+	cfg.TriggerTurns, cfg.ChunkTurns = 4, 2
+	var payload map[string]json.RawMessage
+	_ = json.Unmarshal(syntheticBody(4, "fixture"), &payload)
+	var items []json.RawMessage
+	_ = json.Unmarshal(payload["input"], &items)
+	items[1] = json.RawMessage(`{"role":"assistant","content":" \u200b\u200c\u200d\ufeff\n"}`)
+	native := []json.RawMessage{
+		json.RawMessage(`{"type":"agent_message","encrypted_content":"synthetic-ciphertext","content":[]}`),
+		json.RawMessage(`{"type":"agent_message","content":[null,{"type":"encrypted_content","encrypted_content":"synthetic-nested-ciphertext"}]}`),
+	}
+	extra := append([]json.RawMessage(nil), native...)
+	extra = append(extra, json.RawMessage(`{"type":"function_call","namespace":"collaboration","name":"send_message","call_id":"old","arguments":"{\"message\":\"gAAAAABxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"target\":\"worker\"}"}`))
+	items = append(items[:3], append(extra, items[3:]...)...)
+	payload["input"], _ = marshalJSONNoEscape(items)
+	body, _ := marshalJSONNoEscape(payload)
+	result, ok := Request(body, cfg)
+	if !ok || result.OriginalTurns != 4 || result.Epochs != 1 || result.KeptTurns != 2 {
+		t.Fatalf("wrong folded boundaries: %+v", result)
+	}
+	var out struct {
+		Input []json.RawMessage `json:"input"`
+	}
+	_ = json.Unmarshal(result.Body, &out)
+	archive := extractTextRaw(classifyInputItem(out.Input[1]).obj["content"], "")
+	if strings.Contains(archive, "gAAAAAB") || strings.Contains(archive, "ASSISTANT: \n") ||
+		strings.ContainsAny(archive, "\u200b\u200c\u200d\ufeff") ||
+		!strings.Contains(archive, "[encrypted agent message omitted]") || !strings.Contains(archive, "worker") {
+		t.Fatalf("archive lost a meaningful field or retained placeholder/ciphertext: %s", archive)
+	}
+	archiveIndex := -1
+	for i, raw := range out.Input {
+		if strings.Contains(string(raw), "folded_session_history") {
+			archiveIndex = i
+			break
+		}
+	}
+	for i, want := range native {
+		foundNative := false
+		for _, raw := range out.Input[archiveIndex+1:] {
+			if bytes.Equal(raw, want) {
+				foundNative = true
+			}
+		}
+		if !foundNative {
+			t.Fatalf("native encrypted Agent item %d was not preserved unchanged", i)
+		}
+	}
+	// An additional native turn must not change the completed first archive.
+	items = append(items, json.RawMessage(`{"role":"assistant","content":"next"}`), json.RawMessage(`{"role":"user","content":"followup"}`))
+	payload["input"], _ = marshalJSONNoEscape(items)
+	body, _ = marshalJSONNoEscape(payload)
+	next, ok := Request(body, cfg)
+	var later struct {
+		Input []json.RawMessage `json:"input"`
+	}
+	_ = json.Unmarshal(next.Body, &later)
+	if !ok || !bytes.Equal(out.Input[1], later.Input[1]) {
+		t.Fatal("the completed archive changed as the native tail grew")
+	}
+}
+
+func TestArchivedCollaborationArguments(t *testing.T) {
+	ciphertext := "gAAAAAB" + strings.Repeat("x", 40)
+	for _, namespace := range []string{"collaboration", "other"} {
+		for _, message := range []string{ciphertext, "plain collaboration text"} {
+			args, _ := json.Marshal(map[string]string{"message": message, "target": "worker"})
+			raw, _ := json.Marshal(map[string]any{"namespace": namespace, "name": "send_message", "arguments": string(args)})
+			got := archivedCallArguments(classifyInputItem(raw).obj)
+			var parsed map[string]string
+			_ = json.Unmarshal([]byte(got), &parsed)
+			want := message
+			if namespace == "collaboration" && message == ciphertext {
+				want = "[encrypted agent message omitted]"
+			}
+			if parsed["message"] != want || parsed["target"] != "worker" {
+				t.Fatalf("unexpected archived arguments: %s", got)
+			}
+		}
 	}
 }
 

@@ -22,7 +22,7 @@ macOS/Windows 插件不是当前提供的发行目标，不能将 Linux `.so` �
 从源码构建时可写入来源标识和版本：
 
 ```bash
-make plugin VERSION=0.2.0 PLUGIN_REPOSITORY=gnod-x/codex-turn-fold
+make plugin VERSION=0.2.1 PLUGIN_REPOSITORY=gnod-x/codex-turn-fold
 ```
 
 默认来源为 `gnod-x/codex-turn-fold`，GitHub Actions 使用当前 `GITHUB_REPOSITORY`。

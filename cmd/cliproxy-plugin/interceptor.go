@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/gnod-x/codex-turn-fold/internal/fold"
 
@@ -26,7 +27,7 @@ func (p *codexTurnFoldPlugin) InterceptRequestBeforeAuth(ctx context.Context, re
 	if !ok {
 		return pluginapi.RequestInterceptResponse{}, nil
 	}
-	pluginLog(ctx, logLevelInfo, "codex-turn-fold folded input", map[string]any{
+	pluginLog(ctx, logLevelInfo, fmt.Sprintf("codex-turn-fold folded input: turns=%d epochs=%d kept=%d bytes=%d->%d", result.OriginalTurns, result.Epochs, result.KeptTurns, len(req.Body), len(result.Body)), map[string]any{
 		"model":      req.Model,
 		"orig_turns": result.OriginalTurns,
 		"epochs":     result.Epochs,

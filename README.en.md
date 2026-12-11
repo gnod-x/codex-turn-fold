@@ -64,10 +64,13 @@ one model-output block. Tool results and other non-model items end that block.
 Archives preserve readable tool calls/results, stable prefixes, and UTF-8-safe
 head/tail truncation. Default limits are 16 KiB per old tool input/output and
 64 KiB per old message. Encrypted reasoning is discarded from old archives;
-images and binary payloads become placeholders. This is lossy and controls
-native turn count: it does not guarantee fewer tokens or a larger context window.
-Archived system/developer messages become ordinary text; messages before the
-first model-output block retain their original roles.
+images and binary payloads become placeholders. Blank/zero-width/BOM-only
+assistant placeholders are omitted but still count toward the original turns.
+Old system/developer messages and encrypted Agent messages remain native after
+their archive, in relative order. Ordinary Agent messages enter the archive;
+encrypted collaboration message arguments become omission markers while other
+arguments and the native tail remain intact. This is lossy and controls native
+turn count: it does not guarantee fewer tokens or a larger context window.
 
 - Folding applies only to POST Responses requests with a complete `input` array.
   Invalid JSON, excluded models and short histories pass through unchanged.
