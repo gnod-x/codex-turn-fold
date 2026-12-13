@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2
+
+- Preserve native instruction, tool-definition and encrypted Agent positions by splitting fixed epochs into archive segments.
+- Retain diagnostic lines within the existing output cap and quote embedded archive/role delimiters.
+- Borrow immutable JSON slices during folding to reduce transient copies.
+- Preserve matched native tool call/result pairs across archive, epoch and instruction boundaries, and keep pending tail calls unchanged.
+- Match tool call IDs within their tool family, quote unmatched old records, and redact encrypted collaboration arguments in unmatched calls.
+- Pass through malformed but non-empty server-side session references.
+- Keep both entry points on the shared engine; public defaults and streaming proxy behavior remain unchanged.
+
 ## 0.2.1
 
 - Preserve archived developer/system messages and encrypted Agent messages as native items after each archive.

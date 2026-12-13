@@ -176,7 +176,9 @@ func CodexTurnFoldPluginCall(method *C.char, request *C.uint8_t, requestLen C.si
 			writeABIResponse(response, abiErrorEnvelope("request_too_large", "request payload is too large"))
 			return 0
 		}
-		requestBytes = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
+		// The caller keeps the immutable C request alive until this call returns.
+		// The folding engine only borrows it during this invocation.
+		requestBytes = unsafe.Slice((*byte)(unsafe.Pointer(request)), int(requestLen))
 	}
 	raw, err := handleABIMethod(context.Background(), C.GoString(method), requestBytes)
 	if err != nil {

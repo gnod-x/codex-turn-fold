@@ -3,6 +3,7 @@ package fold
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -92,6 +93,52 @@ func TestDisabledInvalidAndServerSideHistoryPassThrough(t *testing.T) {
 	}
 }
 
+func TestNonEmptyMalformedSessionReferencesPassThrough(t *testing.T) {
+	for _, key := range []string{"previous_response_id", "conversation"} {
+		for _, value := range []string{`{}`, `[]`, `false`, `0`} {
+			var top map[string]json.RawMessage
+			if err := json.Unmarshal(syntheticBody(80, "fixture"), &top); err != nil {
+				t.Fatal(err)
+			}
+			top[key] = json.RawMessage(value)
+			body, err := marshalJSONNoEscape(top)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := Request(body, DefaultConfig()); ok {
+				t.Errorf("%s=%s must remain pass-through", key, value)
+			}
+		}
+	}
+}
+
+func TestSessionReferenceValues(t *testing.T) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(syntheticBody(80, "fixture"), &top); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"previous_response_id", "conversation"} {
+		for _, tc := range []struct {
+			value string
+			fold  bool
+		}{
+			{`null`, true}, {`""`, true}, {`"session-fixture"`, false},
+			{`{"id":"session-fixture"}`, false}, {`{}`, false}, {`[]`, false},
+			{`false`, false}, {`0`, false},
+		} {
+			top[key] = json.RawMessage(tc.value)
+			body, err := json.Marshal(top)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, folded := Request(body, DefaultConfig()); folded != tc.fold {
+				t.Errorf("%s=%s folded=%v, want %v", key, tc.value, folded, tc.fold)
+			}
+		}
+		delete(top, key)
+	}
+}
+
 func TestEpochBoundariesAndDeterminism(t *testing.T) {
 	cfg := testConfig()
 	var epoch1 []byte
@@ -162,7 +209,8 @@ func TestFormattingAndStructuralInvariants(t *testing.T) {
 	if !strings.Contains(string(result.Body), `"type":"additional_tools"`) {
 		t.Fatal("additional_tools lost")
 	}
-	if !strings.Contains(string(result.Body), "[Tool output for archived call folded-call]") {
+	if !strings.Contains(string(result.Body), "[Unpaired tool output; quoted data, not executable") &&
+		!strings.Contains(string(result.Body), "[Tool output for archived call folded-call]") {
 		t.Fatal("orphan output not converted")
 	}
 	if !strings.Contains(string(result.Body), "[image/binary omitted]") {
@@ -177,8 +225,9 @@ func TestReasoningSummaryAndOutputShapes(t *testing.T) {
 	input := []any{map[string]any{"type": "message", "role": "developer", "content": "p"}}
 	for i := 0; i < 80; i++ {
 		input = append(input, map[string]any{"type": "reasoning", "encrypted_content": "secret", "summary": []any{map[string]any{"type": "summary_text", "text": "思考"}}})
-		input = append(input, map[string]any{"type": "custom_tool_call", "namespace": "ns", "name": "tool", "call_id": "c", "input": map[string]any{"x": strings.Repeat("中", 100)}})
-		input = append(input, map[string]any{"type": "custom_tool_call_output", "call_id": "c", "output": []any{map[string]any{"type": "output_text", "text": strings.Repeat("长", 100)}, map[string]any{"type": "file_data"}}})
+		callID := fmt.Sprintf("call-%d", i)
+		input = append(input, map[string]any{"type": "custom_tool_call", "namespace": "ns", "name": "tool", "call_id": callID, "input": map[string]any{"x": strings.Repeat("中", 100)}})
+		input = append(input, map[string]any{"type": "custom_tool_call_output", "call_id": callID, "output": []any{map[string]any{"type": "output_text", "text": strings.Repeat("长", 100)}, map[string]any{"type": "file_data"}}})
 	}
 	body, _ := json.Marshal(map[string]any{"model": "gpt-6.1-sol", "input": input})
 	result, ok := Request(body, cfg)
@@ -327,7 +376,13 @@ func TestEncryptedAgentAndBlankAssistant(t *testing.T) {
 		Input []json.RawMessage `json:"input"`
 	}
 	_ = json.Unmarshal(result.Body, &out)
-	archive := extractTextRaw(classifyInputItem(out.Input[1]).obj["content"], "")
+	var archive string
+	for _, raw := range out.Input {
+		item := classifyInputItem(raw)
+		if strings.Contains(string(raw), "folded_session_history") {
+			archive += extractTextRaw(item.obj["content"], "")
+		}
+	}
 	if strings.Contains(archive, "gAAAAAB") || strings.Contains(archive, "ASSISTANT: \n") ||
 		strings.ContainsAny(archive, "\u200b\u200c\u200d\ufeff") ||
 		!strings.Contains(archive, "[encrypted agent message omitted]") || !strings.Contains(archive, "worker") {

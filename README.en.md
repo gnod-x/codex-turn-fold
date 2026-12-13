@@ -66,11 +66,20 @@ head/tail truncation. Default limits are 16 KiB per old tool input/output and
 64 KiB per old message. Encrypted reasoning is discarded from old archives;
 images and binary payloads become placeholders. Blank/zero-width/BOM-only
 assistant placeholders are omitted but still count toward the original turns.
-Old system/developer messages and encrypted Agent messages remain native after
-their archive, in relative order. Ordinary Agent messages enter the archive;
+Old system/developer, additional_tools and encrypted Agent messages retain their
+position between archive segments. One logical epoch may contain multiple archive
+messages. Diagnostic lines share the tool-output byte budget with head/tail text.
+Embedded archive tags and role-like lines are quoted; this is no absolute defense
+against prompt injection. Ordinary Agent messages enter the archive;
 encrypted collaboration message arguments become omission markers while other
 arguments and the native tail remain intact. This is lossy and controls native
 turn count: it does not guarantee fewer tokens or a larger context window.
+
+Paired tool calls and results are matched by tool family and call ID, and remain
+native together across archive, epoch, and instruction boundaries. Unmatched
+old history is quoted as text, while pending calls in the native tail keep their
+original JSON. Non-empty malformed conversation and previous-response references
+pass through unchanged.
 
 - Folding applies only to POST Responses requests with a complete `input` array.
   Invalid JSON, excluded models and short histories pass through unchanged.
@@ -83,6 +92,7 @@ turn count: it does not guarantee fewer tokens or a larger context window.
 - The standalone proxy passes other `/v1/*` APIs through, including
   `/v1/responses/compact`.
 - `/healthz` reports local process health, not upstream model readiness.
+- Neither public entry point validates model-generated compaction summaries.
 - The standalone proxy does not perform PII redaction. The gateway plugin folds
   before auth, allowing a separate after-auth redaction plugin to process archives.
 

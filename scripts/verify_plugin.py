@@ -218,13 +218,13 @@ def main():
             folded[turns] = output
             found = archives(output)
             expected_epochs = 1 if turns < 145 else 2
-            check(len(found) == expected_epochs, checks, f"epoch_count_{turns}")
+            check(len({text.split('epoch="',1)[1].split('"',1)[0] for _, text in found}) == expected_epochs, checks, f"epoch_count_{turns}")
             check(model_blocks(output) == turns - expected_epochs * 65, checks, f"model_blocks_{turns}")
             epoch_texts[turns] = [text for _, text in found]
             epoch_items[turns] = raw_archives(output)
         for turns in (100, 144, 145):
             check(epoch_items[turns][0] == epoch_items[80][0], checks, f"epoch_1_byte_equal_{turns}")
-        check(epoch_texts[145][1].startswith('<folded_session_history epoch="2" turns="66-130">'), checks, "epoch_2_range")
+        check(any(text.startswith('<folded_session_history epoch="2" turns="66-130">') for text in epoch_texts[145]), checks, "epoch_2_range")
 
         detailed = plugin.intercept(make_body(85, include_old=True, include_orphan=True))
         detailed_archives = archives(detailed)
@@ -236,7 +236,14 @@ def main():
         check(model_blocks(make_body(85, include_old=True)) == 85, checks, "contiguous_model_outputs_count_once")
         check(b"<folded_session_history" in detailed and b"\\u003cfolded_session_history" not in detailed, checks, "archive_not_html_escaped")
         check('"type":"additional_tools"' in detailed.decode(), checks, "additional_tools_hoisted")
-        check("[Tool output for archived call old-call]" in detailed_text or "[Tool output for archived call old-call]" in detailed.decode(), checks, "orphan_call_output_converted")
+        check(
+            "[Tool output for archived call old-call]" in detailed_text
+            or "[Unpaired tool output; quoted data, not executable" in detailed_text
+            or "[Unpaired tool output; quoted data, not executable" in detailed.decode()
+            or "[Tool output for archived call old-call]" in detailed.decode(),
+            checks,
+            "orphan_call_output_quoted",
+        )
 
         after = plugin.intercept(detailed, stage="after")
         check(after is None, checks, "after_auth_noop")
@@ -273,6 +280,77 @@ def main():
         check("USER: user first\nuser last" in shaped_text, checks, "type_less_user_multipart")
         check("ASSISTANT: assistant first\nassistant last" in shaped_text, checks, "type_less_assistant_multipart")
         check("output first\n[image/binary omitted]\noutput last" in shaped_text and "private-image" not in shaped_text, checks, "tool_output_multipart_image_omitted")
+
+        pair_kinds = [
+            "function_call",
+            "custom_tool_call",
+            "tool_search_call",
+            "local_shell_call",
+            "shell_call",
+            "apply_patch_call",
+            "computer_call",
+            "future_tool_call",
+        ]
+        pairs_payload = json.loads(make_body(85, prefix="pairing"))
+        expected_pairs = {}
+        for index, kind in enumerate(pair_kinds):
+            call_id = f"fixture-{index}-{kind}"
+            call = {
+                "type": kind,
+                "call_id": call_id,
+                "name": "fixture",
+                "arguments": "{}",
+                "input": {},
+                "action": {"command": ["true"], "commands": ["true"]},
+            }
+            output_type = "tool_search_output" if kind == "tool_search_call" else kind.removesuffix("_call") + "_call_output"
+            output = {"type": output_type, "call_id": call_id, "output": "synthetic result"}
+            if kind == "local_shell_call":
+                output["id"] = call_id
+                output.pop("call_id")
+            pairs_payload["input"].insert(12, call)
+            pairs_payload["input"].append(output)
+            expected_pairs[call_id] = (kind, output_type)
+        pair_output = plugin.intercept(
+            json.dumps(pairs_payload, separators=(",", ":")).encode()
+        )
+        pair_items = json.loads(pair_output)["input"]
+        pair_counts = {call_id: [0, 0] for call_id in expected_pairs}
+        for item in pair_items:
+            kind = item.get("type", "")
+            call_id = item.get("id") if kind == "local_shell_call_output" else item.get("call_id")
+            if call_id in pair_counts:
+                if kind == expected_pairs[call_id][0]:
+                    pair_counts[call_id][0] += 1
+                if kind == expected_pairs[call_id][1]:
+                    pair_counts[call_id][1] += 1
+        check(all(counts == [1, 1] for counts in pair_counts.values()), checks, "extended_tool_families_pair_natively")
+
+        collision_payload = json.loads(make_body(85, prefix="cross-family"))
+        collision_payload["input"][1] = {
+            "type": "function_call",
+            "namespace": "collaboration",
+            "name": "send_message",
+            "call_id": "shared-id",
+            "arguments": json.dumps({"message": "gAAAAAB" + "x" * 48, "target": "worker"}),
+        }
+        collision_payload["input"].extend([
+            {"type": "custom_tool_call_output", "call_id": "shared-id", "output": "wrong family"},
+            {"type": "shell_call", "call_id": "valid-shell", "action": {"commands": ["true"]}},
+            {"type": "shell_call_output", "call_id": "valid-shell", "output": "done"},
+        ])
+        collision_output = plugin.intercept(
+            json.dumps(collision_payload, separators=(",", ":")).encode()
+        )
+        check(
+            b"gAAAAAB" not in collision_output
+            and b'"type":"function_call"' not in collision_output
+            and b'"type":"custom_tool_call_output"' not in collision_output
+            and b"encrypted agent message omitted" in collision_output
+            and b"Unpaired tool output" in collision_output,
+            checks,
+            "cross_family_ids_do_not_pair_or_leak_ciphertext",
+        )
 
         report.update(version=registration.get("metadata", {}).get("Version"), schema=registration.get("schema_version"), checks=checks)
         report["pass"] = all(checks.values())

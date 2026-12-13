@@ -1,4 +1,4 @@
 package buildinfo
 
 // Version is replaced with the release tag by the build and release scripts.
-var Version = "0.2.1"
+var Version = "0.2.2"
