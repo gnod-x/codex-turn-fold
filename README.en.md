@@ -53,6 +53,30 @@ configuration. Restart according to your deployment procedure.
 See [plugin integration](docs/cliproxyapi.md). Use one folding entry point per
 request chain to keep its boundaries predictable.
 
+For clients that request handoffs through the regular Responses API, set
+`compaction_guard_prefix` under `plugins.configs.codex-turn-fold` to the start
+of the client's compaction prompt. The default is an empty string (off).
+For example, if the prompt starts with the following sentence, use
+
+```yaml
+compaction_guard_prefix: "You are performing a CONTEXT CHECKPOINT COMPACTION."
+```
+
+The model filters still apply. The last `input` item must be a user message
+whose text starts with the marker after leading whitespace. This check applies
+even below the folding threshold. The host must supply unique request IDs,
+response and stream interception, and request completion callbacks (schema 2+).
+
+Only use this option for English or Chinese handoffs with a goal, progress,
+test evidence and next steps. The last assistant message needs at least 160
+visible characters and varied text. These checks cannot verify facts.
+The plugin compares text across events, then emits the verified final
+`response.output_item.done` and the original `response.completed`. It accepts
+one JSON payload per SSE data line, up to 1 MiB per line and 256 KiB of
+summary text, with no cumulative SSE size limit. It tracks up to eight requests.
+An invalid summary returns `invalid_compaction_summary`. Clients should retain
+the original history on errors and interrupted streams.
+
 ## Behavior and limitations
 
 At 80 contiguous model-output blocks, the first 65 blocks become a frozen text
@@ -85,14 +109,14 @@ pass through unchanged.
   Invalid JSON, excluded models and short histories pass through unchanged.
 - `previous_response_id` and `conversation` requests pass through unchanged;
   server-side history cannot be reconstructed by this proxy.
-- HTTP JSON and SSE are supported, including prompt flushing, terminal events,
+- The standalone proxy supports HTTP JSON and SSE, including prompt flushing, terminal events,
   upstream errors, response trailers and downstream cancellation. Generation
   requests are not retried at the application layer.
 - WebSocket upgrades return 501; compressed Responses request bodies return 415.
 - The standalone proxy passes other `/v1/*` APIs through, including
   `/v1/responses/compact`.
 - `/healthz` reports local process health, not upstream model readiness.
-- Neither public entry point validates model-generated compaction summaries.
+- The standalone proxy and ordinary plugin requests pass responses through unchanged.
 - The standalone proxy does not perform PII redaction. The gateway plugin folds
   before auth, allowing a separate after-auth redaction plugin to process archives.
 

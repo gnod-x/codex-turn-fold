@@ -68,6 +68,28 @@ func objectView(raw []byte) (map[string]json.RawMessage, error) {
 	return out, nil
 }
 
+// LastUserHasPrefix checks the original Responses input before folding can
+// introduce archive messages. A marker quoted in earlier turns is ignored.
+func LastUserHasPrefix(body []byte, prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	var request struct{ Input []rawView }
+	if json.Unmarshal(body, &request) != nil || len(request.Input) == 0 {
+		return false
+	}
+	var item struct {
+		Type, Role string
+		Content    rawView
+	}
+	if json.Unmarshal(request.Input[len(request.Input)-1], &item) != nil ||
+		item.Role != "user" || (item.Type != "" && item.Type != "message") {
+		return false
+	}
+	text := extractTextRaw(json.RawMessage(item.Content), "")
+	return strings.HasPrefix(strings.TrimLeftFunc(text, unicode.IsSpace), prefix)
+}
+
 // Request returns ok=false for every pass-through case. The
 // caller then returns a nil Body, preserving the original payload completely.
 func Request(body []byte, cfg Config) (Result, bool) {

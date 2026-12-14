@@ -59,6 +59,10 @@ make plugin
 插件的鉴权、监听端口和路由均由 CLIProxyAPI 提供，无需再运行独立代理。
 具体步骤、ABI 与 glibc 兼容性见 [插件接入说明](docs/cliproxyapi.md)。
 
+如果客户端通过普通 Responses 请求生成交接摘要，可以在 `plugins.configs.codex-turn-fold` 中设置
+`compaction_guard_prefix`。默认关闭。启用后，只有模型匹配且 `input` 最后一项是以该标记开头的用户消息才会触发校验。
+即使未达到折叠阈值，插件也会检查这类摘要。详见[启用方法与摘要格式](docs/cliproxyapi.md#原生摘要保护)。
+
 同一请求链路建议只启用一处折叠，以便轮次边界和配置保持明确。
 
 ## 折叠规则
@@ -101,10 +105,10 @@ make plugin
 
 - 只折叠 POST `/v1/responses` 或 `/responses` 中的完整 `input` 数组。无效 JSON、非数组输入、未到阈值和不匹配的模型原样透传。
 - 使用 `previous_response_id` 或 `conversation` 的服务端历史模式原样透传；本工具无法访问上游保存的完整历史。
-- 支持 HTTP JSON 和 SSE，保留上游状态码、错误正文、终止事件及响应 trailer；客户端断开时取消上游请求。生成请求不做应用层自动重试。
+- 独立代理支持 HTTP JSON 和 SSE，保留上游状态码、错误正文、终止事件及响应 trailer。客户端断开时取消上游请求。生成请求不做应用层自动重试。
 - WebSocket 升级返回 `501`；Responses 请求的压缩正文返回 `415`。使用 HTTP/SSE 和未压缩 JSON 请求。
 - 独立代理将 `/v1/responses/compact` 及其他 `/v1/*` API 透传。GET/HEAD `/healthz` 仅表示本地进程可响应，不检测上游模型可用性。
-- 两个公开入口不验证模型生成的原生压缩摘要；自定义部署的响应保护器属于网关维护范围。
+- 插件的可选摘要保护要求宿主支持 schema 2 及以上的响应和请求生命周期回调。保护仅检查交接结构及事件间的文本一致性，无法验证事实。
 - 独立代理不包含 PII 脱敏。插件在 before-auth 折叠，仍可配合网关的 after-auth 脱敏插件使用。
 
 代理默认正文上限 32 MiB、并发上限 4，超过时分别返回 `413`、`503`。

@@ -6,6 +6,7 @@
 
 - 独立代理只依赖 Go HTTP 标准库与 YAML 配置库，使用 `CGO_ENABLED=0` 构建；运行时不依赖 CLIProxyAPI。
 - 插件位于 `cmd/cliproxy-plugin`，使用 vendored CLIProxyAPI SDK，以 `CGO_ENABLED=1 -buildmode=c-shared` 构建；CLIProxyAPI 负责其生命周期和鉴权。
+- `compaction_guard_prefix` 仅用于插件，默认关闭。按模型和末尾用户消息匹配，校验 JSON 和 SSE 摘要。回归须覆盖长流、终态消息补全、坏摘要拒绝、热加载和取消清理。普通响应保持透传。
 - 代理仅在 POST Responses 请求的完整 `input` 数组上折叠，不调用模型生成摘要。其余 API 请求透传，SSE 不缓冲、不自动重试。
 - 默认只监听回环地址。独立代理支持从环境变量读取上游密钥及可选的本地访问密钥；凭据、请求正文和原始上游错误不得写入日志。
 - 公共仓库不得包含生产配置、OAuth、真实对话、本机绝对路径、运行日志或生产二进制。

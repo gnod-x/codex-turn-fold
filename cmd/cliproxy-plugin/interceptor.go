@@ -12,7 +12,9 @@ import (
 )
 
 type codexTurnFoldPlugin struct {
-	cfg fold.Config
+	cfg                   fold.Config
+	compactionGuardPrefix string
+	guard                 *compactGuard
 }
 
 var _ pluginapi.RequestInterceptor = (*codexTurnFoldPlugin)(nil)
@@ -20,8 +22,12 @@ var _ pluginapi.RequestInterceptor = (*codexTurnFoldPlugin)(nil)
 func (p *codexTurnFoldPlugin) Identifier() string { return pluginName }
 
 func (p *codexTurnFoldPlugin) InterceptRequestBeforeAuth(ctx context.Context, req pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
-	if !p.cfg.ModelAllowed(req.Model, req.RequestedModel) {
+	if !p.cfg.Enabled || !p.cfg.ModelAllowed(req.Model, req.RequestedModel) {
 		return pluginapi.RequestInterceptResponse{}, nil
+	}
+	if p.guard != nil && fold.LastUserHasPrefix(req.Body, p.compactionGuardPrefix) && !p.guard.reserve(req.RequestID) {
+		logGuard(ctx, "capacity", 0, 0)
+		return rejectCompactionGuardCapacity(), nil
 	}
 	result, ok := fold.Request(req.Body, p.cfg)
 	if !ok {

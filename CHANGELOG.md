@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- Add an opt-in CLIProxyAPI compaction-summary guard configured with the client's user-message marker.
+- Validate summary text incrementally across SSE events so a long series of small deltas can exceed 1 MiB. Report invalid summaries without exposing response text.
+- Validate non-streaming summaries and synthesize the final assistant item when an otherwise valid terminal response omits it.
+- Keep the standalone proxy and unmarked plugin requests unchanged. Track in-flight guarded requests and release them through the host lifecycle callback.
+
 ## 0.2.2
 
 - Preserve native instruction, tool-definition and encrypted Agent positions by splitting fixed epochs into archive segments.

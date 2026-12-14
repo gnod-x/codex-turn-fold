@@ -167,6 +167,66 @@ def check(condition, checks, name):
         raise AssertionError(name)
 
 
+def verify_compaction(plugin, checks):
+    """Drive the shared library using the same lifecycle as the gateway."""
+    registration = plugin.register("models: []\ncompaction_guard_prefix: 'checkpoint:'\n")
+    caps = registration["capabilities"]
+    check(all(caps.get(name) for name in (
+        "response_interceptor", "response_stream_interceptor", "request_lifecycle_plugin"
+    )), checks, "guard_callbacks")
+
+    def send(method, request_id, data, **fields):
+        result = plugin.call(method, {
+            "RequestID": request_id, "Body": base64.b64encode(data).decode(), **fields,
+        })
+        if result.get("Terminate"):
+            raise AssertionError("unexpected guard admission failure")
+        return result
+
+    def begin(request_id, text, stream=True):
+        body = json.dumps({"input": [{"role": "user", "content": text}]}).encode()
+        send("request.intercept_before", request_id, body, Stream=stream, Model="fixture")
+
+    def finish(request_id, stream=True):
+        plugin.call("request.complete", {"RequestID": request_id, "Stream": stream})
+
+    hook = "response.intercept_stream_chunk"
+    begin("plain", "continue")
+    result = send(hook, "plain", b"data: original\n\n", ChunkIndex=0)
+    check(not result.get("DropChunk") and not result.get("Body"), checks, "ordinary_sse_unchanged")
+    finish("plain")
+
+    begin("json", "checkpoint: summarize", False)
+    result = send("response.intercept_after", "json", b'{"status":"completed","output":[]}')
+    check(b"invalid_compaction_summary" in base64.b64decode(result["Body"]), checks, "reject_empty_json")
+    finish("json", False)
+
+    begin("long", "checkpoint: summarize")
+    send(hook, "long", b"", ChunkIndex=-1)
+    text = ("Goal: restore the sample project. Completed the migration and verified the initial data. "
+            "Test evidence includes a passing offline suite. Next, confirm the final record count. ")
+    text += "0123456789" * 1800 + "end-of-handoff"
+    frames = b"".join(
+        b"data: " + json.dumps({"type": "response.output_text.delta", "delta": c}).encode() + b"\n\n"
+        for c in text
+    )
+    check(len(frames) > 1024 * 1024, checks, "long_stream_fixture")
+    for index, start in enumerate(range(0, len(frames), 65536)):
+        result = send(hook, "long", frames[start:start+65536], ChunkIndex=index)
+        if not result.get("DropChunk") or result.get("Body"):
+            raise AssertionError("unverified handoff released")
+    item = {"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": text}]}
+    terminal = {"type": "response.completed",
+                "response": {"status": "completed", "id": "test-id", "output": [item]}}
+    result = send(hook, "long", b"data: " + json.dumps(terminal).encode() + b"\n\n", ChunkIndex=index+1)
+    events = [json.loads(line[5:]) for line in base64.b64decode(result["Body"]).splitlines()
+              if line.startswith(b"data:")]
+    check(len(events) == 2 and events[0]["type"] == "response.output_item.done"
+          and events[0]["item"] == item and events[1] == terminal, checks, "long_stream_full_handoff")
+    finish("long")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plugin", type=Path, required=True)
@@ -352,6 +412,7 @@ def main():
             "cross_family_ids_do_not_pair_or_leak_ciphertext",
         )
 
+        verify_compaction(plugin, checks)
         report.update(version=registration.get("metadata", {}).get("Version"), schema=registration.get("schema_version"), checks=checks)
         report["pass"] = all(checks.values())
     except (AssertionError, OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:

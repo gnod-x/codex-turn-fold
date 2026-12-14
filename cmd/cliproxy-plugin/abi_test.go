@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -78,6 +79,87 @@ func TestABIMethodLifecycleAndInvalidReconfigureFallback(t *testing.T) {
 		t.Fatal("after-auth must be no-op")
 	}
 	CodexTurnFoldPluginShutdown()
+}
+
+func TestGuardCapabilityIsOptInAndSurvivesReconfigure(t *testing.T) {
+	register := func(method, config string, schema uint32) abiRegistration {
+		raw, _ := json.Marshal(abiLifecycleRequest{ConfigYAML: []byte(config), SchemaVersion: schema})
+		out, err := handleABIMethod(context.Background(), method, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var envelope abiEnvelope
+		if json.Unmarshal(out, &envelope) != nil || !envelope.OK {
+			t.Fatalf("registration failed: %s", out)
+		}
+		var result abiRegistration
+		if err := json.Unmarshal(envelope.Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	plain := register(pluginabi.MethodPluginRegister, "enabled: true\n", 6)
+	if plain.Capabilities.ResponseInterceptor || plain.Capabilities.StreamChunkInterceptor || plain.Capabilities.RequestLifecyclePlugin {
+		t.Fatal("default plugin unexpectedly enables response hooks")
+	}
+	guarded := register(pluginabi.MethodPluginReconfigure, "enabled: true\nmodels: []\ncompaction_guard_prefix: 'checkpoint:'\n", 6)
+	if !guarded.Capabilities.ResponseInterceptor || !guarded.Capabilities.StreamChunkInterceptor || !guarded.Capabilities.RequestLifecyclePlugin {
+		t.Fatal("guard registration omitted a required capability")
+	}
+	request, _ := json.Marshal(abiRequestInterceptRequest{RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+		RequestID: "live", Model: "fixture", RequestedModel: "fixture", Stream: true,
+		Body: []byte(`{"input":[{"role":"user","content":"checkpoint: summarize"}]}`),
+	}})
+	out, err := handleABIMethod(context.Background(), pluginabi.MethodRequestInterceptBefore, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope abiEnvelope
+	if err := json.Unmarshal(out, &envelope); err != nil || !envelope.OK {
+		t.Fatalf("guarded request failed: %s", out)
+	}
+	chunk := func(body []byte) pluginapi.StreamChunkInterceptResponse {
+		raw, _ := json.Marshal(pluginapi.StreamChunkInterceptRequest{RequestID: "live", Body: body})
+		out, err := handleABIMethod(t.Context(), pluginabi.MethodResponseInterceptStreamChunk, raw)
+		var env abiEnvelope
+		var result pluginapi.StreamChunkInterceptResponse
+		if err != nil || json.Unmarshal(out, &env) != nil || !env.OK || json.Unmarshal(env.Result, &result) != nil {
+			t.Fatal("invalid stream callback result")
+		}
+		return result
+	}
+	delta := guardLine(map[string]string{"type": "response.output_text.delta", "delta": "inconsistent"})
+	if !chunk(delta).DropChunk {
+		t.Fatal("released data before validation")
+	}
+	disabled := register(pluginabi.MethodPluginReconfigure, "enabled: true\nmodels: []\n", 6)
+	if !disabled.Capabilities.ResponseInterceptor || !disabled.Capabilities.StreamChunkInterceptor || !disabled.Capabilities.RequestLifecyclePlugin {
+		t.Fatal("reconfigure dropped callbacks needed by an in-flight guarded request")
+	}
+	if !bytes.Contains(chunk(completeFixture(messageFixture(handoffFixture))).Body, []byte("delta_mismatch")) {
+		t.Fatal("reconfiguration lost the previous digest")
+	}
+	raw, _ := json.Marshal(pluginapi.RequestCompletion{RequestID: "live", Stream: true})
+	if _, err := handleABIMethod(context.Background(), pluginabi.MethodRequestComplete, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handleABIMethod(t.Context(), pluginabi.MethodRequestInterceptBefore, request); err != nil {
+		t.Fatal(err)
+	}
+	if next := chunk(delta); next.DropChunk || len(next.Body) > 0 {
+		t.Fatal("new request unexpectedly guarded after disable")
+	}
+	CodexTurnFoldPluginShutdown()
+}
+
+func TestGuardRequiresLifecycleSchema(t *testing.T) {
+	raw, _ := json.Marshal(abiLifecycleRequest{
+		ConfigYAML:    []byte("enabled: true\nmodels: []\ncompaction_guard_prefix: 'checkpoint:'\n"),
+		SchemaVersion: 1,
+	})
+	if _, err := handleABIMethod(context.Background(), pluginabi.MethodPluginRegister, raw); err == nil {
+		t.Fatal("registered lifecycle-dependent guard on schema 1")
+	}
 }
 
 func TestABIRequestBodyBase64RoundTrip(t *testing.T) {

@@ -50,6 +50,25 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	}
 }
 
+func TestLastUserHasPrefix(t *testing.T) {
+	prefix := "checkpoint:"
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"matches", `{"input":[{"role":"user","content":[{"type":"input_text","text":"  checkpoint: summarize"}]}]}`, true},
+		{"quoted", `{"input":[{"role":"user","content":"older checkpoint: text"},{"role":"user","content":"continue"}]}`, false},
+		{"non-user-tail", `{"input":[{"role":"user","content":"checkpoint: summarize"},{"role":"assistant","content":"later"}]}`, false},
+		{"no-user", `{"input":[{"role":"assistant","content":"checkpoint: summarize"}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LastUserHasPrefix([]byte(tc.body), prefix); got != tc.want {
+				t.Fatalf("got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPassThroughCases(t *testing.T) {
 	cfg := testConfig()
 	original := syntheticBody(79, "x")

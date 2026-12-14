@@ -27,12 +27,13 @@ Windows/macOS 的交叉编译只能证明可编译，运行行为需要相应平
 - 本地与上游鉴权隔离、正文限额、并发过载、压缩请求和 WebSocket 边界。
 - SSE 首帧在上游结束前送达、终止事件与 trailer，以及下游断开后的上游取消。
 - 插件 C ABI 和独立可执行文件的出站请求字节一致性。
+- 插件可选摘要保护的注册、长流交付、空摘要拒绝、普通 SSE 透传及热加载时的请求状态。
 
 ## 本地打包
 
 ```bash
-python3 scripts/package_release.py --kind standalone --os linux --arch amd64 --version v0.2.2 --binary dist/codex-turn-fold
-python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --version v0.2.2 --binary dist/codex-turn-fold.so
+python3 scripts/package_release.py --kind standalone --os linux --arch amd64 --version v0.2.3 --binary dist/codex-turn-fold
+python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --version v0.2.3 --binary dist/codex-turn-fold.so
 ```
 
 生成 `.tar.gz` 或 Windows `.zip` 以及相邻的 `.sha256` 文件。
@@ -46,8 +47,8 @@ python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --versi
 git add .
 git commit -m "Release standalone proxy and CLIProxyAPI plugin"
 git push -u origin main
-git tag -a v0.2.2 -m "codex-turn-fold v0.2.2"
-git push origin v0.2.2
+git tag -a v0.2.3 -m "codex-turn-fold v0.2.3"
+git push origin v0.2.3
 ```
 
 `.github/workflows/ci.yml` 执行离线依赖的检查、构建及 ABI 验证。

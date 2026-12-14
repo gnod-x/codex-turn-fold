@@ -14,3 +14,6 @@ plugins:
       max_old_call_bytes: 16384
       max_old_message_bytes: 65536
       keep_reasoning_summary: false
+      # Optional. Set this only when the client sends this exact user-message marker.
+      # The SDK lifecycle API is required to release in-flight summaries on failure.
+      # compaction_guard_prefix: "You are performing a CONTEXT CHECKPOINT COMPACTION."

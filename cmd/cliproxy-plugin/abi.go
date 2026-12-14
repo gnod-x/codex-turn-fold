@@ -74,7 +74,10 @@ type abiRegistration struct {
 	Capabilities  abiCapabilities    `json:"capabilities"`
 }
 type abiCapabilities struct {
-	RequestInterceptor bool `json:"request_interceptor"`
+	RequestInterceptor     bool `json:"request_interceptor"`
+	ResponseInterceptor    bool `json:"response_interceptor,omitempty"`
+	StreamChunkInterceptor bool `json:"response_stream_interceptor,omitempty"`
+	RequestLifecyclePlugin bool `json:"request_lifecycle_plugin,omitempty"`
 }
 type abiHostLogRequest struct {
 	HostCallbackID string         `json:"host_callback_id,omitempty"`
@@ -216,6 +219,10 @@ func handleABIMethod(ctx context.Context, method string, request []byte) ([]byte
 		return nil, err
 	}
 	defer done()
+	switch method {
+	case pluginabi.MethodResponseInterceptAfter, pluginabi.MethodResponseInterceptStreamChunk, pluginabi.MethodRequestComplete:
+		return p.handleGuardCallback(ctx, method, request)
+	}
 	var req abiRequestInterceptRequest
 	if method != pluginabi.MethodRequestInterceptBefore && method != pluginabi.MethodRequestInterceptAfter {
 		return abiErrorEnvelope("unknown_method", "unknown method: "+method), nil
@@ -232,6 +239,41 @@ func handleABIMethod(ctx context.Context, method string, request []byte) ([]byte
 	return abiOKEnvelopeWithError(resp, err)
 }
 
+// Decode only the fields used by the guard. Some schema versions repeat the
+// full request and preceding stream chunks in each callback.
+func (p *codexTurnFoldPlugin) handleGuardCallback(ctx context.Context, method string, request []byte) ([]byte, error) {
+	var req struct {
+		RequestID      string
+		HostCallbackID string `json:"host_callback_id,omitempty"`
+		Stream         bool
+		ChunkIndex     int
+	}
+	if err := json.Unmarshal(request, &req); err != nil {
+		return nil, fmt.Errorf("invalid compaction callback")
+	}
+	ctx = withHostCallbackID(ctx, req.HostCallbackID)
+	if method == pluginabi.MethodRequestComplete {
+		return abiOKEnvelopeWithError(struct{}{}, p.HandleRequestComplete(ctx, pluginapi.RequestCompletion{
+			RequestID: req.RequestID, Stream: req.Stream,
+		}))
+	}
+	if p.guard.lookup(req.RequestID) == nil {
+		return abiOKEnvelope(struct{}{})
+	}
+	var payload struct{ Body []byte }
+	if err := json.Unmarshal(request, &payload); err != nil {
+		return nil, fmt.Errorf("invalid compaction payload")
+	}
+	if method == pluginabi.MethodResponseInterceptAfter {
+		resp, err := p.InterceptResponse(ctx, pluginapi.ResponseInterceptRequest{RequestID: req.RequestID, Body: payload.Body})
+		return abiOKEnvelopeWithError(resp, err)
+	}
+	resp, err := p.InterceptStreamChunk(ctx, pluginapi.StreamChunkInterceptRequest{
+		RequestID: req.RequestID, Body: payload.Body, ChunkIndex: req.ChunkIndex,
+	})
+	return abiOKEnvelopeWithError(resp, err)
+}
+
 func handleRegister(ctx context.Context, method string, request []byte) ([]byte, error) {
 	var req abiLifecycleRequest
 	if err := json.Unmarshal(request, &req); err != nil {
@@ -239,13 +281,16 @@ func handleRegister(ctx context.Context, method string, request []byte) ([]byte,
 	}
 	schema := negotiatedSchemaVersion(req.SchemaVersion)
 	plugin, err := buildPlugin(req.ConfigYAML)
+	if err == nil && schema < 2 && plugin.Capabilities.RequestLifecyclePlugin != nil {
+		err = fmt.Errorf("compaction guard requires schema version 2 or later")
+	}
 	if err != nil {
 		codexTurnFoldABIState.RLock()
-		hasPrevious := codexTurnFoldABIState.plugin != nil
+		previous := codexTurnFoldABIState.plugin
 		codexTurnFoldABIState.RUnlock()
-		if method == pluginabi.MethodPluginReconfigure && hasPrevious {
+		if method == pluginabi.MethodPluginReconfigure && previous != nil {
 			pluginLog(ctx, logLevelError, "codex-turn-fold rejected new config, still using the previous valid config", map[string]any{"error": err.Error()})
-			return abiOKEnvelope(newABIRegistration(pluginMetadata(), schema))
+			return abiOKEnvelope(newABIRegistration(pluginMetadata(), schema, previous.guard != nil))
 		}
 		return nil, err
 	}
@@ -254,10 +299,15 @@ func handleRegister(ctx context.Context, method string, request []byte) ([]byte,
 		return nil, fmt.Errorf("codex-turn-fold registration returned invalid interceptor")
 	}
 	codexTurnFoldABIState.Lock()
+	// A reload only changes admission for new requests. Keep callbacks and
+	// the shared tracker registered so in-flight requests can finish.
+	if previous := codexTurnFoldABIState.plugin; method == pluginabi.MethodPluginReconfigure && previous != nil && previous.guard != nil {
+		p.guard = previous.guard
+	}
 	codexTurnFoldABIState.plugin = p
 	codexTurnFoldABIState.shuttingDown = false
 	codexTurnFoldABIState.Unlock()
-	return abiOKEnvelope(newABIRegistration(plugin.Metadata, schema))
+	return abiOKEnvelope(newABIRegistration(plugin.Metadata, schema, p.guard != nil))
 }
 
 func negotiatedSchemaVersion(hostVersion uint32) uint32 {
@@ -269,8 +319,10 @@ func negotiatedSchemaVersion(hostVersion uint32) uint32 {
 	}
 	return pluginabi.SchemaVersion
 }
-func newABIRegistration(metadata pluginapi.Metadata, schema uint32) abiRegistration {
-	return abiRegistration{SchemaVersion: schema, Metadata: metadata, Capabilities: abiCapabilities{RequestInterceptor: true}}
+func newABIRegistration(metadata pluginapi.Metadata, schema uint32, guarded bool) abiRegistration {
+	return abiRegistration{SchemaVersion: schema, Metadata: metadata, Capabilities: abiCapabilities{
+		RequestInterceptor: true, ResponseInterceptor: guarded, StreamChunkInterceptor: guarded, RequestLifecyclePlugin: guarded,
+	}}
 }
 func beginPluginCall() (*codexTurnFoldPlugin, func(), error) {
 	codexTurnFoldABIState.Lock()
