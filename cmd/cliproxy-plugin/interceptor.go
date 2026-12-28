@@ -5,14 +5,17 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"sync"
 
 	"github.com/gnod-x/codex-turn-fold/internal/fold"
-
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 type codexTurnFoldPlugin struct {
-	cfg                   fold.Config
+	cfg                   pluginConfig
+	routes                upstreamRoutes
+	slots                 *largeSlots
 	compactionGuardPrefix string
 	guard                 *compactGuard
 }
@@ -21,17 +24,95 @@ var _ pluginapi.RequestInterceptor = (*codexTurnFoldPlugin)(nil)
 
 func (p *codexTurnFoldPlugin) Identifier() string { return pluginName }
 
+func rejectRequest(status int, code string) pluginapi.RequestInterceptResponse {
+	return pluginapi.RequestInterceptResponse{Terminate: true, StatusCode: status,
+		ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
+		ResponseBody:    []byte(fmt.Sprintf(`{"error":{"type":"%s","code":"%s","message":"Request rejected locally before upstream execution; original history is unchanged."}}`, code, code))}
+}
+
+// The host calls completion after the last response chunk. Reconfiguration
+// keeps the same set so outstanding requests count towards a new limit.
+type largeSlots struct {
+	mu  sync.Mutex
+	ids map[string]bool
+}
+
+func (s *largeSlots) acquire(id string, limit int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" || (!s.ids[id] && len(s.ids) >= limit) {
+		return false
+	}
+	s.ids[id] = true
+	return true
+}
+
+func (s *largeSlots) release(id string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	delete(s.ids, id)
+	s.mu.Unlock()
+}
+
 func (p *codexTurnFoldPlugin) InterceptRequestBeforeAuth(ctx context.Context, req pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
-	if !p.cfg.Enabled || !p.cfg.ModelAllowed(req.Model, req.RequestedModel) {
+	cfg := p.cfg
+	if !cfg.Enabled {
 		return pluginapi.RequestInterceptResponse{}, nil
 	}
+	if cfg.MaxRequestBytes > 0 && len(req.Body) > cfg.MaxRequestBytes {
+		return rejectRequest(http.StatusRequestEntityTooLarge, "request_size_limit"), nil
+	}
+	if cfg.MaxLargeInFlight > 0 && len(req.Body) >= 1<<20 && !p.slots.acquire(req.RequestID, cfg.MaxLargeInFlight) {
+		return rejectRequest(http.StatusServiceUnavailable, "large_request_capacity"), nil
+	}
+	if cfg.UpstreamDomains != nil || !cfg.ModelAllowed(req.Model, req.RequestedModel) {
+		return pluginapi.RequestInterceptResponse{}, nil
+	}
+	return p.process(ctx, req), nil
+}
+
+func (p *codexTurnFoldPlugin) InterceptRequestAfterAuth(ctx context.Context, req pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
+	cfg := p.cfg
+	if !cfg.Enabled || cfg.UpstreamDomains == nil {
+		return pluginapi.RequestInterceptResponse{}, nil
+	}
+	// A retry may select a different destination with the same request ID.
+	p.clearGuard(req.RequestID)
+	if !cfg.ModelAllowed(req.Model, req.RequestedModel) || !p.routes.matches(cfg.UpstreamDomains, req.Metadata) {
+		return pluginapi.RequestInterceptResponse{}, nil
+	}
+	return p.process(ctx, req), nil
+}
+
+func (p *codexTurnFoldPlugin) clearGuard(id string) {
+	if p.guard == nil {
+		return
+	}
+	p.guard.mu.Lock()
+	delete(p.guard.streams, id)
+	p.guard.mu.Unlock()
+}
+
+func (p *codexTurnFoldPlugin) process(ctx context.Context, req pluginapi.RequestInterceptRequest) pluginapi.RequestInterceptResponse {
 	if p.guard != nil && fold.LastUserHasPrefix(req.Body, p.compactionGuardPrefix) && !p.guard.reserve(req.RequestID) {
+		p.slots.release(req.RequestID)
 		logGuard(ctx, "capacity", 0, 0)
-		return rejectCompactionGuardCapacity(), nil
+		return rejectCompactionGuardCapacity()
 	}
-	result, ok := fold.Request(req.Body, p.cfg)
+	result, ok := fold.Request(req.Body, p.cfg.Config)
+	size := len(req.Body)
+	if ok {
+		size = len(result.Body)
+	}
+	if limit := p.cfg.MaxProcessedRequestBytes; limit > 0 && size > limit {
+		p.clearGuard(req.RequestID)
+		p.slots.release(req.RequestID)
+		return rejectRequest(http.StatusRequestEntityTooLarge, "processed_history_size_limit")
+	}
 	if !ok {
-		return pluginapi.RequestInterceptResponse{}, nil
+		return pluginapi.RequestInterceptResponse{}
 	}
 	pluginLog(ctx, logLevelInfo, fmt.Sprintf("codex-turn-fold folded input: turns=%d epochs=%d kept=%d bytes=%d->%d", result.OriginalTurns, result.Epochs, result.KeptTurns, len(req.Body), len(result.Body)), map[string]any{
 		"model":      req.Model,
@@ -44,11 +125,5 @@ func (p *codexTurnFoldPlugin) InterceptRequestBeforeAuth(ctx context.Context, re
 	return pluginapi.RequestInterceptResponse{
 		Body:         result.Body,
 		ClearHeaders: []string{"Content-MD5", "Digest", "Content-Digest", "Repr-Digest"},
-	}, nil
-}
-
-// Folding is deliberately before-auth only. PII's after-auth interceptor must
-// see the synthesized user archive regardless of plugin load order.
-func (p *codexTurnFoldPlugin) InterceptRequestAfterAuth(context.Context, pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
-	return pluginapi.RequestInterceptResponse{}, nil
+	}
 }

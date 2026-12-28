@@ -1,8 +1,26 @@
 # CLIProxyAPI 接入
 
 插件入口为 `cmd/cliproxy-plugin`，共享算法位于 `internal/fold`。
-它在 before-auth 折叠请求，after-auth 不改请求。可选的 `compaction_guard_prefix` 启用摘要响应校验。
-这样独立的 after-auth PII 插件仍能处理已经变成归档文本的旧工具参数和输出。
+默认在 before-auth 折叠请求。按域名筛选和摘要校验均需显式启用。
+
+## 域名与资源限制
+
+在 `plugins.configs.codex-turn-fold` 下按需添加以下字段。它们仅适用于插件。
+
+| 字段 | 行为 |
+| --- | --- |
+| `upstream_domains` | 例如 `["api.example.org"]`。只填主机名，精确匹配，忽略大小写和末尾根点。省略时仅按模型筛选，`[]` 关闭折叠及摘要校验 |
+| `max_request_bytes` | 原始请求体上限，对所有模型生效 |
+| `max_processed_request_bytes` | 仅检查通过模型和域名筛选的处理结果，包含尚未达到折叠阈值的请求 |
+| `max_large_in_flight` | 限制至少 1 MiB 的并发请求数，占用至请求完成或取消。需要 schema 2+ 的生命周期回调与唯一请求 ID |
+| `memory_limit_mib` | Go 运行时软内存目标，取值 0 至 4096 MiB。0 沿用运行时原设置 |
+
+各数值默认 0。字节和并发限制为 0 时不限制，超出时分别返回 413 和 503。软内存目标无法约束宿主或 C 分配器的总用量。
+
+配置域名列表后，插件在 after-auth 对每次尝试重新判断。配合脱敏插件时，应让脱敏步骤覆盖生成的归档。
+域名匹配依赖 CLIProxyAPI v8.1.4 的原生 Codex 配置格式及所选索引。插件会读取工作目录下的
+`config.yaml`（最大 2 MiB），在内存中用配置里的密钥和 API 地址计算匹配索引，仅缓存索引、主机名和文件状态。
+无法识别所选目标时保留原始历史。客户端的 Host 头不参与匹配。更换宿主版本后请复验。
 
 ## 构建与安装
 
@@ -14,15 +32,15 @@ make plugin
 跨架构构建插件需要对应的 C 工具链；发行工作流在对应原生架构的 Linux runner 上使用 Debian Bookworm 构建。
 macOS/Windows 插件不是当前提供的发行目标，不能将 Linux `.so` 当成这些平台的插件使用。
 
-1. 根据网关操作系统和架构选择插件包。
-2. 将 `.so` 放入网关实际使用的插件目录，容器部署需核对挂载。
+1. 根据宿主操作系统和架构选择插件包。
+2. 将 `.so` 放入宿主实际使用的插件目录，容器部署需核对挂载。
 3. 合并 [配置片段](../examples/cliproxyapi.yaml)，保留原有配置。
-4. 按网关部署方式重启或重新加载，并核对插件注册与受影响路径。
+4. 按宿主部署方式重启或重新加载，并核对插件注册与受影响路径。
 
 从源码构建时可写入来源标识和版本：
 
 ```bash
-make plugin VERSION=0.2.3 PLUGIN_REPOSITORY=gnod-x/codex-turn-fold
+make plugin VERSION=0.2.4 PLUGIN_REPOSITORY=gnod-x/codex-turn-fold
 ```
 
 默认来源为 `gnod-x/codex-turn-fold`，GitHub Actions 使用当前 `GITHUB_REPOSITORY`。
@@ -39,7 +57,7 @@ compaction_guard_prefix: "You are performing a CONTEXT CHECKPOINT COMPACTION."
 
 默认空字符串关闭保护。前缀最多 4096 字节，区分大小写。插件按照 `enabled`、`models` 和 `skip_models` 筛选请求，
 在折叠前检查 `input` 最后一项是否为用户消息，略去正文开头的空白后匹配前缀。保护与 `trigger_turns` 无关。
-普通 SSE、独立代理和单独的 `/responses/compact` 接口不需要这项配置。
+普通 SSE、独立程序和单独的 `/responses/compact` 接口不需要这项配置。
 
 请配合要求交接目标、进度、验证证据和后续事项的中英文提示使用。插件对最后一条助手消息检查以上四类关键词、
 至少 160 个可见字符，以及至少 24 个不同词或 45 个不同字母、数字或汉字。其他语言或更短的格式可能被拒绝。
@@ -59,10 +77,10 @@ compaction_guard_prefix: "You are performing a CONTEXT CHECKPOINT COMPACTION."
 
 本项目 vendor 的 SDK 为 CLIProxyAPI v8.0.42，C ABI 版本 1，JSON schema 上限 6。
 默认只需要请求拦截接口。启用摘要保护时，宿主还须支持 schema 2 及以上的请求生命周期、流和完整响应回调。
-原实现的历史部署宿主为 v8.1.4 系列；版本号接近不能替代候选二进制的实际加载验证。
-网关镜像、CPU 架构和 glibc 都会影响插件兼容性。Bookworm 发行包用于 glibc 环境，不是 Alpine/musl 插件。
+更换宿主版本时需实际验证插件加载和回调顺序。
+宿主镜像、CPU 架构和 glibc 都会影响插件兼容性。Bookworm 发行包用于 glibc 环境，不是 Alpine/musl 插件。
 
-独立代理使用 CGO=0，不受插件 ABI 或网关 glibc 约束。
+独立程序使用 CGO=0，不受插件 ABI 或宿主 glibc 约束。
 
 ## 验证
 
@@ -72,7 +90,7 @@ python3 scripts/verify_dual_mode.py --proxy dist/codex-turn-fold --plugin dist/c
 ```
 
 ABI 验证直接调用候选库的导出接口，使用合成数据检查配置、边界、归档稳定性和工具配对。
-双模式验证启动独立代理和本地 mock 上游，与插件导出接口产生的请求逐字节比较。
-这两项不等于所有 CLIProxyAPI 版本的实际加载验收。首次接入新网关版本时应另外核对注册、before-auth 和 after-auth 顺序。
+双模式验证启动独立程序和本地 mock 上游，与插件导出接口产生的请求逐字节比较。
+这两项不等于所有 CLIProxyAPI 版本的实际加载验收。首次接入新宿主版本时应另外核对注册、before-auth 和 after-auth 顺序。
 
 卸载时仅移除本插件配置分支和对应二进制，保留其他插件、认证和业务数据。

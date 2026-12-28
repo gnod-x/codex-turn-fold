@@ -1,6 +1,6 @@
 # 发布与验收
 
-发行版本从 `0.2.0` 开始，原单入口实现为 `0.1.0-local.1`。
+发行版本从 `0.2.0` 开始。
 正式仓库为 <https://github.com/gnod-x/codex-turn-fold>，模块路径为 `github.com/gnod-x/codex-turn-fold`。
 独立程序版本和插件来源元数据均在构建时注入；从源码构建与发行包不需要 CLIProxyAPI 服务运行。
 构建显式使用 `-buildvcs=false`，避免容器挂载源码时 Git 所有权检查影响编译；发行提交通过 Git 标签和 GitHub 工作流记录追溯。
@@ -32,8 +32,8 @@ Windows/macOS 的交叉编译只能证明可编译，运行行为需要相应平
 ## 本地打包
 
 ```bash
-python3 scripts/package_release.py --kind standalone --os linux --arch amd64 --version v0.2.3 --binary dist/codex-turn-fold
-python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --version v0.2.3 --binary dist/codex-turn-fold.so
+python3 scripts/package_release.py --kind standalone --os linux --arch amd64 --version v0.2.4 --binary dist/codex-turn-fold
+python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --version v0.2.4 --binary dist/codex-turn-fold.so
 ```
 
 生成 `.tar.gz` 或 Windows `.zip` 以及相邻的 `.sha256` 文件。
@@ -41,14 +41,14 @@ python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --versi
 
 ## GitHub
 
-发布前完成上述验收，并确认已获得仓库维护者的发布授权。已有仓库的发行步骤：
+发布前完成上述验收，并确认已获得仓库维护者的发布授权。检查已暂存的发行文件后执行以下步骤。
 
 ```bash
-git add .
+git diff --cached --check
 git commit -m "Release standalone proxy and CLIProxyAPI plugin"
 git push -u origin main
-git tag -a v0.2.3 -m "codex-turn-fold v0.2.3"
-git push origin v0.2.3
+git tag -a v0.2.4 -m "codex-turn-fold v0.2.4"
+git push origin v0.2.4
 ```
 
 `.github/workflows/ci.yml` 执行离线依赖的检查、构建及 ABI 验证。
@@ -56,5 +56,5 @@ git push origin v0.2.3
 手动运行发行工作流可只检查打包；只有 `v*` tag 才创建 draft。
 检查 draft 的版本、来源元数据和文件，并下载核对 `SHA256SUMS` 后，再在 GitHub 发布。
 
-CI 不把平台交叉编译写成跨平台运行验收，也不承诺任意网关版本或任意上游都兼容。
+CI 不把平台交叉编译写成跨平台运行验收，也不承诺任意宿主版本或任意上游都兼容。
 构建版本可由 `VERSION` 覆盖；更新默认版本时同时更新 `internal/buildinfo/version.go`、插件默认版本、Makefile 和 CHANGELOG。

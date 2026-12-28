@@ -6,6 +6,18 @@ package main
 #include <stdint.h>
 #include <stdlib.h>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
+// CPA hands large RPCs to the plugins via C.CBytes. Released C arenas
+// are outside every Go runtime's heap limit. Trim idle pages only.
+static void codex_turn_fold_trim(void) {
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
 typedef struct { void* ptr; size_t len; } cliproxy_buffer;
 typedef int (*cliproxy_host_call_fn)(void*, const char*, const uint8_t*, size_t, cliproxy_buffer*);
 typedef void (*cliproxy_host_free_fn)(void*, size_t);
@@ -27,8 +39,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -42,6 +57,13 @@ var codexTurnFoldABIState = struct {
 	shuttingDown bool
 	inFlight     sync.WaitGroup
 }{}
+
+var initialRuntimeLimit = debug.SetMemoryLimit(-1)
+
+// Waiting request calls retain only the immutable host buffer. This short
+// lock includes decoding/encoding, never the upstream response lifetime.
+var requestDecodeMu sync.Mutex
+var largeAllocationPending atomic.Bool
 
 const maxCGoBytesLen = C.size_t(1<<31 - 1)
 
@@ -207,6 +229,7 @@ func CodexTurnFoldPluginShutdown() {
 	codexTurnFoldABIState.host = nil
 	codexTurnFoldABIState.Unlock()
 	codexTurnFoldABIState.inFlight.Wait()
+	debug.SetMemoryLimit(initialRuntimeLimit)
 }
 
 func handleABIMethod(ctx context.Context, method string, request []byte) ([]byte, error) {
@@ -226,6 +249,27 @@ func handleABIMethod(ctx context.Context, method string, request []byte) ([]byte
 	var req abiRequestInterceptRequest
 	if method != pluginabi.MethodRequestInterceptBefore && method != pluginabi.MethodRequestInterceptAfter {
 		return abiErrorEnvelope("unknown_method", "unknown method: "+method), nil
+	}
+	requestDecodeMu.Lock()
+	defer requestDecodeMu.Unlock()
+	if p.cfg.Enabled && p.cfg.MemoryLimitMiB > 0 && len(request) >= 1<<20 {
+		largeAllocationPending.Store(true)
+		C.codex_turn_fold_trim()
+	}
+
+	cfg := p.cfg
+	if method == pluginabi.MethodRequestInterceptBefore {
+		// A base64 envelope cannot carry more than three bytes per four
+		// characters. No decoded copy is needed if admission is certain.
+		if cfg.UpstreamDomains != nil && cfg.MaxLargeInFlight == 0 &&
+			(cfg.MaxRequestBytes == 0 || (len(request)+3)/4*3 <= cfg.MaxRequestBytes) {
+			return abiOKEnvelope(pluginapi.RequestInterceptResponse{})
+		}
+	}
+	if cfg.Enabled && cfg.MemoryLimitMiB > 0 && len(request) >= 1<<20 {
+		defer debug.FreeOSMemory()
+	} else {
+		defer p.reclaimRequestMemory()
 	}
 	if err := json.Unmarshal(request, &req); err != nil {
 		return nil, err
@@ -253,6 +297,10 @@ func (p *codexTurnFoldPlugin) handleGuardCallback(ctx context.Context, method st
 	}
 	ctx = withHostCallbackID(ctx, req.HostCallbackID)
 	if method == pluginabi.MethodRequestComplete {
+		defer p.reclaimRequestMemory()
+		if largeAllocationPending.Swap(false) {
+			C.codex_turn_fold_trim()
+		}
 		return abiOKEnvelopeWithError(struct{}{}, p.HandleRequestComplete(ctx, pluginapi.RequestCompletion{
 			RequestID: req.RequestID, Stream: req.Stream,
 		}))
@@ -282,7 +330,7 @@ func handleRegister(ctx context.Context, method string, request []byte) ([]byte,
 	schema := negotiatedSchemaVersion(req.SchemaVersion)
 	plugin, err := buildPlugin(req.ConfigYAML)
 	if err == nil && schema < 2 && plugin.Capabilities.RequestLifecyclePlugin != nil {
-		err = fmt.Errorf("compaction guard requires schema version 2 or later")
+		err = fmt.Errorf("request tracking requires schema version 2 or later")
 	}
 	if err != nil {
 		codexTurnFoldABIState.RLock()
@@ -290,7 +338,7 @@ func handleRegister(ctx context.Context, method string, request []byte) ([]byte,
 		codexTurnFoldABIState.RUnlock()
 		if method == pluginabi.MethodPluginReconfigure && previous != nil {
 			pluginLog(ctx, logLevelError, "codex-turn-fold rejected new config, still using the previous valid config", map[string]any{"error": err.Error()})
-			return abiOKEnvelope(newABIRegistration(pluginMetadata(), schema, previous.guard != nil))
+			return abiOKEnvelope(newABIRegistration(pluginMetadata(), schema, previous))
 		}
 		return nil, err
 	}
@@ -301,13 +349,23 @@ func handleRegister(ctx context.Context, method string, request []byte) ([]byte,
 	codexTurnFoldABIState.Lock()
 	// A reload only changes admission for new requests. Keep callbacks and
 	// the shared tracker registered so in-flight requests can finish.
-	if previous := codexTurnFoldABIState.plugin; method == pluginabi.MethodPluginReconfigure && previous != nil && previous.guard != nil {
-		p.guard = previous.guard
+	if previous := codexTurnFoldABIState.plugin; method == pluginabi.MethodPluginReconfigure && previous != nil {
+		if previous.guard != nil {
+			p.guard = previous.guard
+		}
+		if previous.slots != nil {
+			p.slots = previous.slots
+		}
 	}
+	limit := initialRuntimeLimit
+	if p.cfg.Enabled && p.cfg.MemoryLimitMiB > 0 {
+		limit = int64(p.cfg.MemoryLimitMiB) << 20
+	}
+	debug.SetMemoryLimit(limit)
 	codexTurnFoldABIState.plugin = p
 	codexTurnFoldABIState.shuttingDown = false
 	codexTurnFoldABIState.Unlock()
-	return abiOKEnvelope(newABIRegistration(plugin.Metadata, schema, p.guard != nil))
+	return abiOKEnvelope(newABIRegistration(plugin.Metadata, schema, p))
 }
 
 func negotiatedSchemaVersion(hostVersion uint32) uint32 {
@@ -319,9 +377,10 @@ func negotiatedSchemaVersion(hostVersion uint32) uint32 {
 	}
 	return pluginabi.SchemaVersion
 }
-func newABIRegistration(metadata pluginapi.Metadata, schema uint32, guarded bool) abiRegistration {
+func newABIRegistration(metadata pluginapi.Metadata, schema uint32, p *codexTurnFoldPlugin) abiRegistration {
+	guarded := p.guard != nil
 	return abiRegistration{SchemaVersion: schema, Metadata: metadata, Capabilities: abiCapabilities{
-		RequestInterceptor: true, ResponseInterceptor: guarded, StreamChunkInterceptor: guarded, RequestLifecyclePlugin: guarded,
+		RequestInterceptor: true, ResponseInterceptor: guarded, StreamChunkInterceptor: guarded, RequestLifecyclePlugin: guarded || p.slots != nil,
 	}}
 }
 func beginPluginCall() (*codexTurnFoldPlugin, func(), error) {
@@ -343,11 +402,11 @@ func abiOKEnvelopeWithError(v any, err error) ([]byte, error) {
 	return abiOKEnvelope(v)
 }
 func abiOKEnvelope(v any) ([]byte, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(abiEnvelope{OK: true, Result: raw})
+	// Encode the folded body once, avoiding a second full base64 copy.
+	return json.Marshal(struct {
+		OK     bool `json:"ok"`
+		Result any  `json:"result"`
+	}{true, v})
 }
 func abiErrorEnvelope(code, message string) []byte {
 	raw, _ := json.Marshal(abiEnvelope{OK: false, Error: &abiError{Code: code, Message: message}})
@@ -361,5 +420,18 @@ func writeABIResponse(response *C.cliproxy_buffer, raw []byte) {
 	if ptr != nil {
 		response.ptr = ptr
 		response.len = C.size_t(len(raw))
+	}
+}
+
+func (p *codexTurnFoldPlugin) reclaimRequestMemory() {
+
+	limit := p.cfg.MemoryLimitMiB
+
+	if p.cfg.Enabled && limit > 0 {
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		if stats.HeapSys-stats.HeapReleased > uint64(limit)<<20 {
+			debug.FreeOSMemory()
+		}
 	}
 }

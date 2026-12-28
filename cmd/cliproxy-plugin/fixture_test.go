@@ -7,7 +7,7 @@ import (
 	"github.com/gnod-x/codex-turn-fold/internal/testutil"
 )
 
-func testConfig() fold.Config { return fold.DefaultConfig() }
+func testConfig() pluginConfig { return pluginConfig{Config: fold.DefaultConfig()} }
 
 func syntheticBody(turns int, prefix string) []byte {
 	return testutil.SyntheticBody(turns, prefix)

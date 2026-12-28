@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4
+
+- Select folding and summary checks by exact API hostname in the plugin. Recheck each attempt and skip unidentified destinations.
+- Add opt-in request size, concurrency and memory controls. Keep model-only filtering and existing limits as the defaults.
+- Preserve extended tool results and diagnostic lines in local archives. Omit nested encrypted fields in structured tool results.
+- Expand offline tests for tool pairing, configuration reloads and request cancellation.
+
 ## 0.2.3
 
 - Add an opt-in CLIProxyAPI compaction-summary guard configured with the client's user-message marker.

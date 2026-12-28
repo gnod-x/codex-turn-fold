@@ -2,17 +2,18 @@
 
 [简体中文](README.md)
 
-Deterministically archive older OpenAI Responses turns while keeping recent
-messages and tool calls in their native format. The same folding engine powers
-two entry points:
+A local history tool for long personal Codex sessions. It turns earlier messages
+and tool results into deterministic text archives and keeps recent turns in
+their native Responses format. Folding needs no extra model calls or database.
 
-- A standalone HTTP/SSE proxy that connects directly to any compatible Responses
-  API base URL. It does not require CLIProxyAPI at runtime.
-- A CLIProxyAPI C ABI request-interceptor plugin.
+With the defaults, the first 65 of 80 model output blocks become an archive.
+The latest 15 stay intact. Archives are lossy, so keep the original session.
 
-No extra model calls, embeddings or persistent database are required.
+Run the standalone program on your computer or load the CLIProxyAPI plugin.
+Both use the same folding engine. The program listens on loopback by default
+and sends the processed request to the Responses API you configure over HTTP/SSE.
 
-## Standalone proxy
+## Local setup
 
 Download a standalone archive from [Releases](https://github.com/gnod-x/codex-turn-fold/releases),
 or build with Go 1.26.10+:
@@ -47,11 +48,24 @@ See the [Codex provider example](examples/codex.toml) and the
 ## CLIProxyAPI plugin
 
 Download a matching plugin release, or run `make plugin` with a C compiler.
-Install `dist/codex-turn-fold.so` in the gateway plugin directory and merge
-[examples/cliproxyapi.yaml](examples/cliproxyapi.yaml) into the existing gateway
+Install `dist/codex-turn-fold.so` in the host plugin directory and merge
+[examples/cliproxyapi.yaml](examples/cliproxyapi.yaml) into the existing host
 configuration. Restart according to your deployment procedure.
 See [plugin integration](docs/cliproxyapi.md). Use one folding entry point per
 request chain to keep its boundaries predictable.
+
+The plugin optionally accepts exact hostnames in `upstream_domains`. Omit the
+list to fold before authentication. An empty list disables folding and summary
+checks. With a list, selection runs after authentication on each attempt.
+This mode reads the host working directory's `config.yaml` (up to 2 MiB)
+to match native Codex entries by the host's selected index. Only the index
+and hostname are cached. Unresolved destinations are skipped.
+
+Optional limits default to zero (off). `max_request_bytes` applies to all
+requests, while `max_processed_request_bytes` applies only to selected bodies,
+including short histories. Oversize bodies return 413. `max_large_in_flight`
+limits simultaneous requests of at least 1 MiB until completion (schema 2+,
+503 when full). `memory_limit_mib` sets a soft Go runtime target up to 4096 MiB.
 
 For clients that request handoffs through the regular Responses API, set
 `compaction_guard_prefix` under `plugins.configs.codex-turn-fold` to the start
@@ -117,8 +131,8 @@ pass through unchanged.
   `/v1/responses/compact`.
 - `/healthz` reports local process health, not upstream model readiness.
 - The standalone proxy and ordinary plugin requests pass responses through unchanged.
-- The standalone proxy does not perform PII redaction. The gateway plugin folds
-  before auth, allowing a separate after-auth redaction plugin to process archives.
+- The standalone proxy does not perform PII redaction. Check the order of any
+  redaction plugins when filtering by destination.
 
 The default listener is `127.0.0.1:8186`. Requests are limited to 32 MiB and four
 in-flight requests, including the lifetime of SSE streams. Timeouts for reading
@@ -129,7 +143,7 @@ Logs contain counts and generic errors, not credentials or request bodies.
 ## Development and releases
 
 Dependencies are vendored. `make check` runs vet and race tests; `make all`
-builds both modes. Standalone builds use CGO=0 and do not import the gateway SDK.
+builds both modes. Standalone builds use CGO=0 and do not import the host SDK.
 Python 3 synthetic ABI and dual-mode checks are available in `scripts/`.
 
 GitHub Actions builds standalone archives for Linux/macOS/Windows amd64 and

@@ -92,7 +92,7 @@ func rejectCompactionGuardCapacity() pluginapi.RequestInterceptResponse {
 	}
 }
 
-// Only the before-auth hook sees the original input on every supported host.
+// Reserve at the same stage as folding.
 // Reserve JSON and SSE requests alike, without retaining a copy of the input.
 func (g *compactGuard) reserve(id string) bool {
 	g.mu.Lock()
@@ -495,6 +495,7 @@ func validTerminalTail(tail []byte) bool {
 }
 
 func (p *codexTurnFoldPlugin) HandleRequestComplete(ctx context.Context, req pluginapi.RequestCompletion) error {
+	p.slots.release(req.RequestID)
 	g := p.guard
 	if g == nil {
 		return nil

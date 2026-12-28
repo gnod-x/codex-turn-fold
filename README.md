@@ -2,14 +2,11 @@
 
 [English](README.en.md)
 
-把 OpenAI Responses 请求中的旧对话轮次折叠成确定性文本归档，保留最近的原生消息和工具调用。提供两种运行方式，共用同一套算法：
+**给个人 Codex 长会话用的本地历史整理工具。** 它把旧消息和工具结果整理成分段文本，近期对话、工具调用和结果保留原生格式。折叠过程只处理当前请求，不额外调用模型，也不保存会话数据库。
 
-| 方式 | 链路 | 运行依赖 |
-| --- | --- | --- |
-| 独立代理 | 客户端 → codex-turn-fold → Responses API 上游 | 一个独立可执行文件 |
-| CLIProxyAPI 插件 | 客户端 → CLIProxyAPI + codex-turn-fold → 上游 | 支持 C ABI 请求拦截插件的 CLIProxyAPI |
+例如，按默认设置，历史达到 80 个模型输出块时，前 65 块进入归档，最近 15 块保持原样。相同的历史前缀会生成相同的归档。归档有损，建议保留原始会话。
 
-不额外调用模型，不需要向量库或持久化数据库。独立模式可以直接连接上游，也可以放在已有 API 网关前。
+在自己的电脑上可以直接运行独立程序。它默认只监听回环地址，通过 HTTP/SSE 把处理后的请求发送到你配置的 Responses API。已经使用 CLIProxyAPI 时，也可以只加载[插件](#cliproxyapi-插件)。两种方式共用同一套折叠算法。
 
 ## 独立启动
 
@@ -40,7 +37,7 @@ cp examples/proxy.yaml config.yaml
 
 此时客户端发送本地密钥，代理换成 `OPENAI_API_KEY` 后转发。配置了本地鉴权、但未配置上游密钥时，本地密钥会被移除，适用于不要求鉴权的本地上游。
 
-`upstream` 填上游 **API base URL**，包括其前缀，例如 `https://api.openai.com/v1` 或 `http://127.0.0.1:8086/v1`。
+`upstream` 填上游 **API base URL**，包括其前缀，例如 `https://api.openai.com/v1`。
 客户端 `/v1/responses` 会映射为该 base URL 下的 `/responses`，不会重复拼接 `/v1`。
 不带 `/v1` 的 `/responses`、`/responses/*`、`/models` 也可使用。
 
@@ -49,21 +46,21 @@ cp examples/proxy.yaml config.yaml
 
 ## CLIProxyAPI 插件
 
-下载 [Releases](https://github.com/gnod-x/codex-turn-fold/releases) 中与网关系统、架构相符的 **plugin 包**，或自行构建：
+下载 [Releases](https://github.com/gnod-x/codex-turn-fold/releases) 中与宿主系统、架构相符的 **plugin 包**，或自行构建：
 
 ```bash
 make plugin
 ```
 
-将 `dist/codex-turn-fold.so` 安装到 CLIProxyAPI 的插件目录，把 [插件配置片段](examples/cliproxyapi.yaml) 合并进已有配置，再按自己的部署方式重启网关。
-插件的鉴权、监听端口和路由均由 CLIProxyAPI 提供，无需再运行独立代理。
+将 `dist/codex-turn-fold.so` 安装到 CLIProxyAPI 的插件目录，把 [插件配置片段](examples/cliproxyapi.yaml) 合并进已有配置，再按自己的部署方式重启宿主。
+插件的鉴权、监听端口和路由均由 CLIProxyAPI 提供，无需再运行独立程序。
 具体步骤、ABI 与 glibc 兼容性见 [插件接入说明](docs/cliproxyapi.md)。
 
 如果客户端通过普通 Responses 请求生成交接摘要，可以在 `plugins.configs.codex-turn-fold` 中设置
 `compaction_guard_prefix`。默认关闭。启用后，只有模型匹配且 `input` 最后一项是以该标记开头的用户消息才会触发校验。
 即使未达到折叠阈值，插件也会检查这类摘要。详见[启用方法与摘要格式](docs/cliproxyapi.md#原生摘要保护)。
 
-同一请求链路建议只启用一处折叠，以便轮次边界和配置保持明确。
+需要只对指定 API 域名折叠时，设置 `upstream_domains`。省略时仅按模型筛选，空列表关闭折叠和摘要校验。插件还可分别限制原始请求和处理后的大小，默认均关闭。见[域名与资源限制](docs/cliproxyapi.md#域名与资源限制)。
 
 ## 折叠规则
 
@@ -99,19 +96,19 @@ make plugin
 归档转义嵌入的闭合标签和行首角色标记，并明确它们属于历史数据；这不能构成绝对的提示注入防线。
 归档是一种有损表示，主要控制原生轮次数，**不保证减少 token，也不能突破上游上下文窗口**。
 旧 system/developer、additional_tools 和带密文的 Agent 消息保留在原有时序位置：遇到它们会切分归档，一个逻辑组可以产生多条归档消息。普通 Agent 消息进入归档；collaboration 工具参数中符合密文形态的 message 替换为省略标记，其他参数与原生尾部保留。
-模型名称匹配不区分大小写。插件同时匹配执行模型及请求别名；独立代理按请求正文的 `model` 匹配，因为它不掌握后续网关的别名解析。
+模型名称匹配不区分大小写。插件同时匹配执行模型及请求别名；独立程序按请求正文的 `model` 匹配，因为它不掌握后续宿主的别名解析。
 
 ## 协议与边界
 
 - 只折叠 POST `/v1/responses` 或 `/responses` 中的完整 `input` 数组。无效 JSON、非数组输入、未到阈值和不匹配的模型原样透传。
 - 使用 `previous_response_id` 或 `conversation` 的服务端历史模式原样透传；本工具无法访问上游保存的完整历史。
-- 独立代理支持 HTTP JSON 和 SSE，保留上游状态码、错误正文、终止事件及响应 trailer。客户端断开时取消上游请求。生成请求不做应用层自动重试。
+- 独立程序支持 HTTP JSON 和 SSE，保留上游状态码、错误正文、终止事件及响应 trailer。客户端断开时取消上游请求。生成请求不做应用层自动重试。
 - WebSocket 升级返回 `501`；Responses 请求的压缩正文返回 `415`。使用 HTTP/SSE 和未压缩 JSON 请求。
-- 独立代理将 `/v1/responses/compact` 及其他 `/v1/*` API 透传。GET/HEAD `/healthz` 仅表示本地进程可响应，不检测上游模型可用性。
+- 独立程序将 `/v1/responses/compact` 及其他 `/v1/*` API 透传。GET/HEAD `/healthz` 仅表示本地进程可响应，不检测上游模型可用性。
 - 插件的可选摘要保护要求宿主支持 schema 2 及以上的响应和请求生命周期回调。保护仅检查交接结构及事件间的文本一致性，无法验证事实。
-- 独立代理不包含 PII 脱敏。插件在 before-auth 折叠，仍可配合网关的 after-auth 脱敏插件使用。
+- 独立程序不包含 PII 脱敏。插件按域名筛选时在 after-auth 折叠，如需脱敏，请核对插件执行顺序。
 
-代理默认正文上限 32 MiB、并发上限 4，超过时分别返回 `413`、`503`。
+独立程序默认正文上限 32 MiB、并发上限 4，超过时分别返回 `413`、`503`。
 并发槽覆盖完整 SSE 生命周期。默认读取正文和等待上游响应头均为 2 分钟；SSE 无总写入超时。
 非回环监听必须配置本地访问密钥；HTTP 代理可使用标准 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 环境变量。
 运行日志仅记录启动、折叠计数和通用错误，不记录请求正文或密钥。

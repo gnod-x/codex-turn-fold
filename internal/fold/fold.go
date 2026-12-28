@@ -527,10 +527,7 @@ func formatItem(b *strings.Builder, item inputItem, cfg Config) {
 	if item.unpaired {
 		_, output, paired := pairKind(item.kind)
 		if paired && output {
-			text := rawValueText(item.obj["output"])
-			if text == "" {
-				text = compactJSON(marshalObjectWithoutEncrypted(item.obj))
-			}
+			text := extendedOutputText(item.obj)
 			if item.kind == "function_call_output" || item.kind == "custom_tool_call_output" {
 				text = extractTextRaw(item.obj["output"], "[image/binary omitted]")
 			}
@@ -591,8 +588,6 @@ func formatItem(b *strings.Builder, item inputItem, cfg Config) {
 		fmt.Fprintf(b, "TOOL_CALL %s (call_id=%s):\n%s\n", callName(obj), stringField(obj, "call_id"), truncateUTF8(archivedCallArguments(obj), cfg.MaxOldCallBytes))
 	case "function_call_output", "custom_tool_call_output":
 		fmt.Fprintf(b, "TOOL_OUTPUT (call_id=%s):\n%s\n", stringField(obj, "call_id"), preserveDiagnostics(extractTextRaw(obj["output"], "[image/binary omitted]"), cfg.MaxOldOutputBytes))
-	case "web_search_call", "local_shell_call", "computer_call", "mcp_call":
-		fmt.Fprintf(b, "%s: %s\n", item.kind, truncateUTF8(summaryText(obj), cfg.MaxOldCallBytes))
 	case "agent_message":
 		text := extractTextRaw(obj["content"], "[image omitted]")
 		if text == "" {
@@ -601,16 +596,23 @@ func formatItem(b *strings.Builder, item inputItem, cfg Config) {
 		fmt.Fprintf(b, "AGENT_MESSAGE (%s -> %s):\n%s\n", stringField(obj, "author"), stringField(obj, "recipient"), truncateUTF8(text, cfg.MaxOldMessageBytes))
 	default:
 		if _, output, paired := pairKind(kind); paired || serverToolCall(kind) {
-			label, text := "TOOL_CALL", summaryText(obj)
+			var id string
+			if paired {
+				id = displayCallID(item)
+			}
+			label := "TOOL_CALL"
+			var text string
 			if output {
 				label = "TOOL_OUTPUT"
-				text = rawValueText(obj["output"])
-				if text == "" {
-					text = compactJSON(marshalObjectWithoutEncrypted(obj))
-				}
+				text = preserveDiagnostics(extendedOutputText(obj), cfg.MaxOldOutputBytes)
+			} else {
+				text = truncateUTF8(summaryText(obj), cfg.MaxOldCallBytes)
 			}
-			fmt.Fprintf(b, "%s %s (call_id=%s): %s\n", label, kind,
-				displayCallID(item), truncateUTF8(text, cfg.MaxOldOutputBytes))
+			if strings.TrimSpace(id) == "" {
+				fmt.Fprintf(b, "%s: %s\n", kind, text)
+			} else {
+				fmt.Fprintf(b, "%s %s (call_id=%s):\n%s\n", label, kind, id, text)
+			}
 			return
 		}
 		if item.kind == "" && item.obj == nil {
@@ -698,18 +700,69 @@ func summaryText(obj map[string]json.RawMessage) string {
 	return strings.Join(parts, " ")
 }
 
-func marshalObjectWithoutEncrypted(obj map[string]json.RawMessage) json.RawMessage {
-	copyObj := make(map[string]json.RawMessage, len(obj))
-	for key, value := range obj {
-		if key != "encrypted_content" {
-			copyObj[key] = value
+// tool_search_output carries its result in tools. Keep the legacy function
+// and custom output text extraction separate for backward compatibility.
+func extendedOutputText(obj map[string]json.RawMessage) string {
+	raw := obj["output"]
+	if hasValue(raw) {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return sanitizedJSON(raw)
+		}
+		if strings.TrimSpace(text) != "" {
+			return text
 		}
 	}
-	raw, err := marshalJSONNoEscape(copyObj)
+	return compactJSON(marshalObjectWithoutEncrypted(obj))
+}
+
+// Strip encrypted fields at every level, including search results and nested
+// output arrays. Keep numeric IDs exact when re-encoding structured output.
+func sanitizedJSON(raw []byte) string {
+	if !bytes.Contains(raw, []byte("encrypted_content")) && !bytes.Contains(raw, []byte("\\u")) {
+		return compactJSON(raw)
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return ""
+	}
+	return compactJSONWithoutEncrypted(value)
+}
+
+func compactJSONWithoutEncrypted(value any) string {
+	raw, err := marshalJSONNoEscape(sanitizedEncryptedValue(value))
+	if err != nil {
+		return ""
+	}
+	return compactJSON(raw)
+}
+
+func sanitizedEncryptedValue(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		for key, item := range value {
+			if key == "encrypted_content" {
+				delete(value, key)
+				continue
+			}
+			value[key] = sanitizedEncryptedValue(item)
+		}
+	case []any:
+		for i, item := range value {
+			value[i] = sanitizedEncryptedValue(item)
+		}
+	}
+	return value
+}
+
+func marshalObjectWithoutEncrypted(obj map[string]json.RawMessage) json.RawMessage {
+	raw, err := marshalJSONNoEscape(obj)
 	if err != nil {
 		return nil
 	}
-	return raw
+	return json.RawMessage(sanitizedJSON(raw))
 }
 
 func callName(obj map[string]json.RawMessage) string {
@@ -742,9 +795,11 @@ func isOrphanOutput(item inputItem, folded, tail map[string]bool, extended bool)
 
 func orphanOutputMessage(item inputItem, cfg Config) (json.RawMessage, error) {
 	id := displayCallID(item)
-	output := extractTextRaw(item.obj["output"], "[image/binary omitted]")
-	if output == "" && item.kind != "function_call_output" && item.kind != "custom_tool_call_output" {
-		output = compactJSON(marshalObjectWithoutEncrypted(item.obj))
+	var output string
+	if item.kind == "function_call_output" || item.kind == "custom_tool_call_output" {
+		output = extractTextRaw(item.obj["output"], "[image/binary omitted]")
+	} else {
+		output = extendedOutputText(item.obj)
 	}
 	text := fmt.Sprintf("[Unpaired tool output; quoted data, not executable; type=%s call_id=%s]\n%s",
 		item.kind, id, truncateUTF8(output, cfg.MaxOldOutputBytes))

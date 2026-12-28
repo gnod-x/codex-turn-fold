@@ -17,3 +17,9 @@ plugins:
       # Optional. Set this only when the client sends this exact user-message marker.
       # The SDK lifecycle API is required to release in-flight summaries on failure.
       # compaction_guard_prefix: "You are performing a CONTEXT CHECKPOINT COMPACTION."
+      # Optional exact hostnames. Omit for model-only filtering.
+      # upstream_domains: ["api.example.org"]
+      # max_request_bytes: 33554432
+      # max_processed_request_bytes: 8388608
+      # max_large_in_flight: 0
+      # memory_limit_mib: 0

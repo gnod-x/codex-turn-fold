@@ -6,26 +6,17 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/gnod-x/codex-turn-fold/internal/fold"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
-	"gopkg.in/yaml.v3"
 )
 
 const pluginName = "codex-turn-fold"
 
-var pluginVersion = "0.2.3"
+var pluginVersion = "0.2.4"
 var pluginRepository = "gnod-x/codex-turn-fold"
 
 func buildPlugin(configYAML []byte) (pluginapi.Plugin, error) {
-	var settings struct {
-		fold.Config `yaml:",inline"`
-		Prefix      yaml.Node `yaml:"compaction_guard_prefix"`
-	}
-	settings.Config = fold.DefaultConfig()
-	if err := yaml.Unmarshal(configYAML, &settings); err != nil {
-		return pluginapi.Plugin{}, fmt.Errorf("invalid codex-turn-fold YAML")
-	}
-	if err := fold.ValidateConfig(settings.Config); err != nil {
+	settings, err := parseConfig(configYAML)
+	if err != nil {
 		return pluginapi.Plugin{}, err
 	}
 	prefix := settings.Prefix.Value
@@ -33,8 +24,12 @@ func buildPlugin(configYAML []byte) (pluginapi.Plugin, error) {
 		len(prefix) > 4096 || (prefix != "" && strings.TrimSpace(prefix) == "")) {
 		return pluginapi.Plugin{}, fmt.Errorf("compaction_guard_prefix must be an empty string or a non-blank string up to 4096 bytes")
 	}
-	p := &codexTurnFoldPlugin{cfg: settings.Config, compactionGuardPrefix: prefix}
+	p := &codexTurnFoldPlugin{cfg: settings, compactionGuardPrefix: prefix}
 	caps := pluginapi.Capabilities{RequestInterceptor: p}
+	if p.cfg.Enabled && settings.MaxLargeInFlight > 0 {
+		p.slots = &largeSlots{ids: make(map[string]bool)}
+		caps.RequestLifecyclePlugin = p
+	}
 	if p.cfg.Enabled && prefix != "" {
 		p.guard = &compactGuard{}
 		caps.ResponseInterceptor = p
@@ -63,6 +58,11 @@ func pluginMetadata() pluginapi.Metadata {
 			{Name: "max_old_call_bytes", Type: pluginapi.ConfigFieldTypeInteger, Default: 16384, Description: "UTF-8 head and tail byte cap for archived tool call input or arguments; zero is unlimited."},
 			{Name: "max_old_message_bytes", Type: pluginapi.ConfigFieldTypeInteger, Default: 65536, Description: "UTF-8 head and tail byte cap for archived user, assistant, developer, or agent text; zero is unlimited."},
 			{Name: "keep_reasoning_summary", Type: pluginapi.ConfigFieldTypeBoolean, Default: false, Description: "Keep plain reasoning summary text in archives while always dropping encrypted_content."},
+			{Name: "upstream_domains", Type: pluginapi.ConfigFieldTypeArray, Description: "Exact destination hostnames. Omit for all hosts. An empty list selects none."},
+			{Name: "max_request_bytes", Type: pluginapi.ConfigFieldTypeInteger, Default: 0, Description: "Raw request byte cap before selection. Zero disables it."},
+			{Name: "max_processed_request_bytes", Type: pluginapi.ConfigFieldTypeInteger, Default: 0, Description: "Byte cap for matching requests after folding. Zero disables it."},
+			{Name: "max_large_in_flight", Type: pluginapi.ConfigFieldTypeInteger, Default: 0, Description: "Concurrent requests of at least 1 MiB. Zero disables this limit."},
+			{Name: "memory_limit_mib", Type: pluginapi.ConfigFieldTypeInteger, Default: 0, Description: "Soft Go memory limit in MiB. Zero inherits the runtime setting."},
 			{Name: "compaction_guard_prefix", Type: pluginapi.ConfigFieldTypeString, Default: "", Description: "Check summaries when the last user message begins with this prefix. Empty disables the guard."},
 		},
 	}

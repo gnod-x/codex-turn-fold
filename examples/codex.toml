@@ -2,7 +2,7 @@
 model_provider = "turn_fold"
 
 [model_providers.turn_fold]
-name = "Local turn-fold proxy"
+name = "Local history folding"
 base_url = "http://127.0.0.1:8186/v1"
 wire_api = "responses"
 # Set this environment variable to the credential expected by the proxy.
