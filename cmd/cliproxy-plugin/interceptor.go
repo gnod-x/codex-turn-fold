@@ -70,20 +70,26 @@ func (p *codexTurnFoldPlugin) InterceptRequestBeforeAuth(ctx context.Context, re
 	if cfg.UpstreamDomains != nil || !cfg.ModelAllowed(req.Model, req.RequestedModel) {
 		return pluginapi.RequestInterceptResponse{}, nil
 	}
-	return p.process(ctx, req), nil
+	return p.process(ctx, req, true, cfg.CompactionGuardDomains == nil), nil
 }
 
 func (p *codexTurnFoldPlugin) InterceptRequestAfterAuth(ctx context.Context, req pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
 	cfg := p.cfg
-	if !cfg.Enabled || cfg.UpstreamDomains == nil {
+	if !cfg.Enabled || (cfg.UpstreamDomains == nil && cfg.CompactionGuardDomains == nil) {
 		return pluginapi.RequestInterceptResponse{}, nil
 	}
 	// A retry may select a different destination with the same request ID.
 	p.clearGuard(req.RequestID)
-	if !cfg.ModelAllowed(req.Model, req.RequestedModel) || !p.routes.matches(cfg.UpstreamDomains, req.Metadata) {
+	if !cfg.ModelAllowed(req.Model, req.RequestedModel) {
 		return pluginapi.RequestInterceptResponse{}, nil
 	}
-	return p.process(ctx, req), nil
+	shouldFold := cfg.UpstreamDomains != nil && p.routes.matches(cfg.UpstreamDomains, req.Metadata)
+	guardDomains := cfg.CompactionGuardDomains
+	if guardDomains == nil {
+		guardDomains = cfg.UpstreamDomains
+	}
+	shouldGuard := len(guardDomains) > 0 && p.routes.matches(guardDomains, req.Metadata)
+	return p.process(ctx, req, shouldFold, shouldGuard), nil
 }
 
 func (p *codexTurnFoldPlugin) clearGuard(id string) {
@@ -95,11 +101,14 @@ func (p *codexTurnFoldPlugin) clearGuard(id string) {
 	p.guard.mu.Unlock()
 }
 
-func (p *codexTurnFoldPlugin) process(ctx context.Context, req pluginapi.RequestInterceptRequest) pluginapi.RequestInterceptResponse {
-	if p.guard != nil && fold.LastUserHasPrefix(req.Body, p.compactionGuardPrefix) && !p.guard.reserve(req.RequestID) {
+func (p *codexTurnFoldPlugin) process(ctx context.Context, req pluginapi.RequestInterceptRequest, shouldFold, shouldGuard bool) pluginapi.RequestInterceptResponse {
+	if shouldGuard && p.guard != nil && fold.LastUserHasPrefix(req.Body, p.compactionGuardPrefix) && !p.guard.reserve(req.RequestID) {
 		p.slots.release(req.RequestID)
 		logGuard(ctx, "capacity", 0, 0)
 		return rejectCompactionGuardCapacity()
+	}
+	if !shouldFold {
+		return pluginapi.RequestInterceptResponse{}
 	}
 	result, ok := fold.Request(req.Body, p.cfg.Config)
 	size := len(req.Body)

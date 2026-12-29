@@ -60,7 +60,7 @@ make plugin
 `compaction_guard_prefix`。默认关闭。启用后，只有模型匹配且 `input` 最后一项是以该标记开头的用户消息才会触发校验。
 即使未达到折叠阈值，插件也会检查这类摘要。详见[启用方法与摘要格式](docs/cliproxyapi.md#原生摘要保护)。
 
-需要只对指定 API 域名折叠时，设置 `upstream_domains`。省略时仅按模型筛选，空列表关闭折叠和摘要校验。插件还可分别限制原始请求和处理后的大小，默认均关闭。见[域名与资源限制](docs/cliproxyapi.md#域名与资源限制)。
+用 `upstream_domains` 指定折叠域名。省略时仅按模型筛选，空列表关闭折叠。用 `compaction_guard_domains` 单独指定摘要校验域名，省略时沿用折叠设置，空列表关闭摘要校验。只校验摘要的路由保留原生历史，仍受原始请求上限和大请求并发限制。见[域名与资源限制](docs/cliproxyapi.md#域名与资源限制)。
 
 ## 折叠规则
 

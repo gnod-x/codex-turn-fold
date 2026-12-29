@@ -55,15 +55,19 @@ See [plugin integration](docs/cliproxyapi.md). Use one folding entry point per
 request chain to keep its boundaries predictable.
 
 The plugin optionally accepts exact hostnames in `upstream_domains`. Omit the
-list to fold before authentication. An empty list disables folding and summary
-checks. With a list, selection runs after authentication on each attempt.
+list to fold before authentication. An empty list disables folding.
+Set `compaction_guard_domains` to select summary protection independently.
+Omitting it inherits `upstream_domains`, and an empty list disables summary
+protection. With a list, selection for that feature runs after authentication
+on each attempt.
 This mode reads the host working directory's `config.yaml` (up to 2 MiB)
 to match native Codex entries by the host's selected index. Only the index
 and hostname are cached. Unresolved destinations are skipped.
 
 Optional limits default to zero (off). `max_request_bytes` applies to all
-requests, while `max_processed_request_bytes` applies only to selected bodies,
-including short histories. Oversize bodies return 413. `max_large_in_flight`
+requests, while `max_processed_request_bytes` applies only to requests selected
+for folding, including short histories. A route selected only for summary
+protection retains the original history. Oversize bodies return 413. `max_large_in_flight`
 limits simultaneous requests of at least 1 MiB until completion (schema 2+,
 503 when full). `memory_limit_mib` sets a soft Go runtime target up to 4096 MiB.
 

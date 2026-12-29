@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `compaction_guard_domains` to select summary protection independently of history folding. Omission preserves the existing domain behavior. Guard-only requests retain native history and bypass the processed size cap.
+
 ## 0.2.4
 
 - Select folding and summary checks by exact API hostname in the plugin. Recheck each attempt and skip unidentified destinations.

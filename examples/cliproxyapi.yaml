@@ -18,7 +18,9 @@ plugins:
       # The SDK lifecycle API is required to release in-flight summaries on failure.
       # compaction_guard_prefix: "You are performing a CONTEXT CHECKPOINT COMPACTION."
       # Optional exact hostnames. Omit for model-only filtering.
-      # upstream_domains: ["api.example.org"]
+      # upstream_domains: ["api.example.test"]
+      # Omit to inherit upstream_domains. Use [] to disable summary protection.
+      # compaction_guard_domains: ["api.example.test", "native.example.test"]
       # max_request_bytes: 33554432
       # max_processed_request_bytes: 8388608
       # max_large_in_flight: 0
