@@ -1,4 +1,4 @@
-VERSION ?= 0.2.4
+VERSION ?= 0.2.5
 BUILD_DIR ?= dist
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)

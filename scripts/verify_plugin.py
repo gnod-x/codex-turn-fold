@@ -89,6 +89,19 @@ def make_body(turns, *, include_old=False, include_orphan=False, model="gpt-6.1-
     }, ensure_ascii=False, separators=(",", ":")).encode()
 
 
+def make_byte_body(turns, *, model="gpt-6.1-sol"):
+    """A full local history with large, uniquely paired tool results."""
+    items = [{"role": "developer", "content": "synthetic preamble"}]
+    for turn in range(turns):
+        call_id = f"byte-tool-{turn}"
+        items.extend([
+            {"type": "function_call", "name": "fixture", "call_id": call_id, "arguments": "{}"},
+            {"type": "function_call_output", "call_id": call_id, "output": "synthetic tool output\n" * 128},
+            {"role": "user", "content": "continue"},
+        ])
+    return json.dumps({"model": model, "input": items}, separators=(",", ":")).encode()
+
+
 def archives(body):
     if body is None:
         return []
@@ -167,6 +180,44 @@ def check(condition, checks, name):
         raise AssertionError(name)
 
 
+def verify_trigger_bytes(plugin, checks):
+    threshold = len(make_byte_body(30))
+    plugin.reconfigure(f"trigger_bytes: {threshold}\n")
+    first_epoch = None
+    for turns in (29, 30, 35, 44, 45, 79, 80, 145):
+        output = plugin.intercept(make_byte_body(turns))
+        check((output is not None) == (turns >= 30), checks, f"trigger_bytes_fold_{turns}")
+        if output is None:
+            continue
+        chunk, tail = (15, 15) if turns < 80 else (65, 15)
+        epochs = (turns - tail) // chunk
+        found = archives(output)
+        check(len(found) == epochs, checks, f"trigger_bytes_epoch_count_{turns}")
+        check(model_blocks(output) == turns - epochs * chunk, checks, f"trigger_bytes_native_tail_{turns}")
+        for epoch, (_, text) in enumerate(found, 1):
+            header = f'<folded_session_history epoch="{epoch}" turns="{(epoch-1)*chunk+1}-{epoch*chunk}">'
+            check(text.startswith(header), checks, f"trigger_bytes_range_{turns}_{epoch}")
+        if turns < 80:
+            raw = raw_archives(output)[0]
+            if first_epoch is None:
+                first_epoch = raw
+            check(raw == first_epoch, checks, f"trigger_bytes_epoch_1_byte_equal_{turns}")
+
+    plugin.reconfigure(f"trigger_bytes: {threshold+1}\n")
+    check(plugin.intercept(make_byte_body(30)) is None, checks, "trigger_bytes_below_byte_threshold")
+    check(plugin.intercept(make_byte_body(30) + b" ") is not None, checks, "trigger_bytes_counts_raw_request_bytes")
+    plugin.reconfigure("trigger_bytes: 1\n")
+    check(plugin.intercept(make_byte_body(29)) is None, checks, "trigger_bytes_keeps_safe_tail")
+    plugin.reconfigure("trigger_bytes: 0\n")
+    check(plugin.intercept(make_byte_body(45)) is None, checks, "trigger_bytes_zero_disables")
+    plugin.reconfigure("trigger_bytes: 1\nchunk_turns: 8\n")
+    output = plugin.intercept(make_byte_body(4))
+    check(output is not None and archives(output)[0][1].startswith(
+        '<folded_session_history epoch="1" turns="1-2">'
+    ), checks, "trigger_bytes_small_chunk_grid")
+    plugin.register("enabled: true\n")
+
+
 def verify_compaction(plugin, checks):
     """Drive the shared library using the same lifecycle as the gateway."""
     registration = plugin.register("models: []\ncompaction_guard_prefix: 'checkpoint:'\n")
@@ -231,6 +282,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plugin", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--expected-version", default="v0.2.5")
     args = parser.parse_args()
     checks = {}
     report = {
@@ -245,11 +297,15 @@ def main():
         registration = plugin.register("enabled: true\n")
         check(registration.get("metadata", {}).get("Name") == "codex-turn-fold", checks, "plugin_register_metadata")
         check(bool(registration.get("metadata", {}).get("GitHubRepository")), checks, "plugin_register_source_identifier")
-        check(bool(registration.get("metadata", {}).get("Version")), checks, "plugin_register_version")
+        check(registration.get("metadata", {}).get("Version", "").removeprefix("v")
+              == args.expected_version.removeprefix("v"), checks, "plugin_register_version")
         check(registration.get("capabilities", {}).get("request_interceptor") is True, checks, "plugin_register_capability")
         check(registration.get("schema_version") == 6, checks, "plugin_register_schema")
         fields = registration.get("metadata", {}).get("ConfigFields", [])
         check(any(field.get("Name") == "models" and field.get("Default") == ["gpt-6.1-sol"] for field in fields), checks, "metadata_safe_model_default")
+        check(any(field.get("Name") == "trigger_bytes" and field.get("Type") == "integer"
+                  and field.get("Default") == 0 for field in fields), checks, "metadata_trigger_bytes")
+        verify_trigger_bytes(plugin, checks)
         check(plugin.intercept(make_body(85, model="gpt-6-luna"), model="gpt-6-luna") is None, checks, "default_models_skip_unlisted")
         plugin.reconfigure("models: []\n")
         check(plugin.intercept(make_body(85, model="gpt-6-luna"), model="gpt-6-luna") is not None, checks, "explicit_empty_models_allows_unlisted")

@@ -350,6 +350,7 @@ func handleRegister(ctx context.Context, method string, request []byte) ([]byte,
 	// A reload only changes admission for new requests. Keep callbacks and
 	// the shared tracker registered so in-flight requests can finish.
 	if previous := codexTurnFoldABIState.plugin; method == pluginabi.MethodPluginReconfigure && previous != nil {
+		p.routes = previous.routes
 		if previous.guard != nil {
 			p.guard = previous.guard
 		}

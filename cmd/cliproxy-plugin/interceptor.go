@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/gnod-x/codex-turn-fold/internal/fold"
@@ -14,7 +15,7 @@ import (
 
 type codexTurnFoldPlugin struct {
 	cfg                   pluginConfig
-	routes                upstreamRoutes
+	routes                *upstreamRoutes
 	slots                 *largeSlots
 	compactionGuardPrefix string
 	guard                 *compactGuard
@@ -83,12 +84,20 @@ func (p *codexTurnFoldPlugin) InterceptRequestAfterAuth(ctx context.Context, req
 	if !cfg.ModelAllowed(req.Model, req.RequestedModel) {
 		return pluginapi.RequestInterceptResponse{}, nil
 	}
-	shouldFold := cfg.UpstreamDomains != nil && p.routes.matches(cfg.UpstreamDomains, req.Metadata)
+	var host string
+	if len(cfg.UpstreamDomains) > 0 || len(cfg.CompactionGuardDomains) > 0 {
+		var warn bool
+		host, warn = p.routes.selectedHost(req.Metadata)
+		if warn {
+			pluginLog(ctx, logLevelWarn, "codex-turn-fold route lookup missed selected codex auth; check gateway config path or host compatibility", nil)
+		}
+	}
+	shouldFold := host != "" && slices.Contains(cfg.UpstreamDomains, host)
 	guardDomains := cfg.CompactionGuardDomains
 	if guardDomains == nil {
 		guardDomains = cfg.UpstreamDomains
 	}
-	shouldGuard := len(guardDomains) > 0 && p.routes.matches(guardDomains, req.Metadata)
+	shouldGuard := host != "" && slices.Contains(guardDomains, host)
 	return p.process(ctx, req, shouldFold, shouldGuard), nil
 }
 

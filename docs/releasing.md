@@ -21,19 +21,20 @@ Windows/macOS 的交叉编译只能证明可编译，运行行为需要相应平
 
 测试覆盖：
 
-- 固定归档、80/144/145 轮边界、模型白名单及排除列表。
+- 固定归档、80/144/145 轮边界、`trigger_bytes` 的 30/35/45 块稳定性与模式切换、模型白名单及排除列表。
 - 工具调用/结果和孤立输出处理、旧 reasoning、图片占位及 UTF-8 截断。
 - 上游 URL 前缀映射、模型发现、compact 透传和原始错误状态。
 - 本地与上游鉴权隔离、正文限额、并发过载、压缩请求和 WebSocket 边界。
 - SSE 首帧在上游结束前送达、终止事件与 trailer，以及下游断开后的上游取消。
 - 插件 C ABI 和独立可执行文件的出站请求字节一致性。
 - 插件可选摘要保护的注册、长流交付、空摘要拒绝、普通 SSE 透传及热加载时的请求状态。
+- 研究和架构摘要的验证词汇、600 可见字符边界、多语言诊断与按配置文件状态去重的无敏感信息路由告警。
 
 ## 本地打包
 
 ```bash
-python3 scripts/package_release.py --kind standalone --os linux --arch amd64 --version v0.2.4 --binary dist/codex-turn-fold
-python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --version v0.2.4 --binary dist/codex-turn-fold.so
+python3 scripts/package_release.py --kind standalone --os linux --arch amd64 --version v0.2.5 --binary dist/codex-turn-fold
+python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --version v0.2.5 --binary dist/codex-turn-fold.so
 ```
 
 生成 `.tar.gz` 或 Windows `.zip` 以及相邻的 `.sha256` 文件。
@@ -47,8 +48,8 @@ python3 scripts/package_release.py --kind plugin --os linux --arch amd64 --versi
 git diff --cached --check
 git commit -m "Release standalone proxy and CLIProxyAPI plugin"
 git push -u origin main
-git tag -a v0.2.4 -m "codex-turn-fold v0.2.4"
-git push origin v0.2.4
+git tag -a v0.2.5 -m "codex-turn-fold v0.2.5"
+git push origin v0.2.5
 ```
 
 `.github/workflows/ci.yml` 执行离线依赖的检查、构建及 ABI 验证。

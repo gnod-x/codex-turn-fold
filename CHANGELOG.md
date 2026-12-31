@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.2.5
 
 - Add `compaction_guard_domains` to select summary protection independently of history folding. Omission preserves the existing domain behavior. Guard-only requests retain native history and bypass the processed size cap.
+- Add opt-in `trigger_bytes` folding to the shared engine. Freeze deterministic sub-epochs before the turn threshold, preserve a native step, and keep the original chunk algorithm at the turn threshold. Zero preserves existing behavior.
+- Retain Rust/Cargo, TypeScript/Node and structured JSON/CLI failure diagnostics within the existing tool-output budget.
+- Accept verification and analysis vocabulary in compaction handoffs. Substantive summaries with all three core continuity groups and at least 600 visible characters may omit explicit verification keywords; short, repetitive and incomplete summaries remain rejected.
+- Warn once per configuration file state when a selected native Codex auth cannot be mapped for domain filtering. Preserve routing authority and omit credentials, indices and configuration contents from the warning.
+- Expand unit, C ABI and dual-mode checks for byte-triggered boundaries, stable archive bytes, tool pairs, research summaries and route warning deduplication. Keep Python bytecode out of the repository.
+
+- 新增默认关闭的 `trigger_bytes`：在轮数阈值前按固定步长归档，保留原生尾部；达到轮数阈值后沿用完整分组。
+- 扩展 Rust、TypeScript/Node、JSON 和批量工具失败诊断；摘要保护支持只读研究、架构分析和至少 600 可见字符的核心交接格式。
+- 域名路由映射失败时按配置状态去重告警，不记录凭据、索引或配置内容；补齐单测与两个入口的字节一致性验证。
 
 ## 0.2.4
 

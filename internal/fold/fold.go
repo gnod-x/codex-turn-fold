@@ -143,18 +143,28 @@ func Request(body []byte, cfg Config) (Result, bool) {
 		units = append(units, unit)
 	}
 	modelBlocks := len(units)
-	if modelBlocks < cfg.TriggerTurns {
-		return Result{}, false
-	}
+	effectiveChunk := cfg.ChunkTurns
 	minTail := cfg.TriggerTurns - cfg.ChunkTurns
-	numEpochs := (modelBlocks - minTail) / cfg.ChunkTurns
+	if modelBlocks < cfg.TriggerTurns {
+		if cfg.TriggerBytes == 0 || len(body) < cfg.TriggerBytes {
+			return Result{}, false
+		}
+		// Freeze on a fixed grid so growing native tails do not shift the
+		// archived prefix between requests below the turn threshold.
+		effectiveChunk = min(15, max(1, cfg.ChunkTurns/4))
+		minTail = effectiveChunk
+		if modelBlocks < effectiveChunk+minTail {
+			return Result{}, false
+		}
+	}
+	numEpochs := (modelBlocks - minTail) / effectiveChunk
 	if numEpochs < 1 {
 		return Result{}, false
 	}
-	foldedUnits := numEpochs * cfg.ChunkTurns
+	foldedUnits := numEpochs * effectiveChunk
 	extendedPairs := hasExtendedPairs(items)
 	if extendedPairs {
-		protectCallPairs(items[:firstModel], units, foldedUnits, cfg.ChunkTurns)
+		protectCallPairs(items[:firstModel], units, foldedUnits, effectiveChunk)
 	}
 
 	foldedCallIDs := make(map[string]bool)
@@ -191,8 +201,8 @@ func Request(body []byte, cfg Config) (Result, bool) {
 		outItems = append(outItems, nativeItem(items[i], cfg))
 	}
 	for epoch := 0; epoch < numEpochs; epoch++ {
-		start := epoch * cfg.ChunkTurns
-		end := start + cfg.ChunkTurns
+		start := epoch * effectiveChunk
+		end := start + effectiveChunk
 		var segment []turnUnit
 		flush := func() bool {
 			if len(segment) == 0 {
@@ -631,7 +641,10 @@ func escapeArchiveData(text string) string {
 	return text
 }
 
-var diagnosticLine = regexp.MustCompile(`(?i)(FAILED|ERROR|FAILURES|AssertionError|Traceback|panic:|\b[0-9]+ (?:failed|passed)\b|exit[_ ](?:code|status)|Process exited|Chunk ID:|Session ID:|session_id|Output:|^\s*E\s|^\s*>\s)`)
+var diagnosticLine = regexp.MustCompile(`(?i)(FAILED|ERROR|FAILURES|AssertionError|Traceback|panic:|` +
+	`\b[0-9]+ (?:failed|passed)\b|exit[_ ](?:code|status)|Process exited|Chunk ID:|Session ID:|session_id|Output:|^\s*E\s|^\s*>\s|` +
+	`error\[E[0-9]+\]|panicked at|\berror TS[0-9]+:|\b(?:Syntax|Type|Reference|Range)Error:|` +
+	`\bfatal:|Caused by:|"ok"\s*:\s*false|"status"\s*:\s*"(?:failed|error|timeout|idle_timeout|declined)")`)
 
 func preserveDiagnostics(text string, cap int) string {
 	if cap <= 0 || len(text) <= cap {

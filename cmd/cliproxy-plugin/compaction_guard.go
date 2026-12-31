@@ -179,11 +179,12 @@ func handoffIssue(text string) string {
 	if len(words) < 24 && len(letters) < 45 {
 		return "repetitive"
 	}
-	for _, group := range [][]string{
+	matched, coreMatched := 0, 0
+	for i, group := range [][]string{
 		{"goal", "objective", "目标", "任务"},
 		{"completed", "progress", "完成", "状态", "state"},
 		{"remaining", "next", "todo", "剩余", "下一步", "待办"},
-		{"test", "validation", "验证", "evidence", "结果"},
+		{"test", "validation", "验证", "evidence", "结果", "verif", "check", "finding", "conclusion", "decision", "audit", "核对", "核查", "核验", "结论", "发现", "审查"},
 	} {
 		hit := false
 		for _, word := range group {
@@ -192,11 +193,17 @@ func handoffIssue(text string) string {
 				break
 			}
 		}
-		if !hit {
-			return "missing_section"
+		if hit {
+			matched++
+			if i < 3 {
+				coreMatched++
+			}
 		}
 	}
-	return ""
+	if matched == 4 || (coreMatched == 3 && visible >= 600) {
+		return ""
+	}
+	return "missing_section"
 }
 
 // Both item.done and the terminal output use the same concatenation rules.

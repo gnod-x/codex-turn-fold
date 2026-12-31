@@ -38,9 +38,28 @@ func normalizeDomain(raw string) string {
 // selected_auth_index against the mounted v8 configuration. Never use the
 // inbound Host, forwarded headers, request body or session affinity as a route.
 type upstreamRoutes struct {
-	mu    sync.Mutex
+	mu        sync.Mutex
+	file      os.FileInfo
+	hosts     map[string]string
+	warned    bool
+	warnState routeConfigState
+}
+
+// Warning state contains file metadata and a fixed failure category only.
+// Never retain configuration contents, credentials or missed auth indices.
+type routeConfigState struct {
 	file  os.FileInfo
-	hosts map[string]string
+	issue string
+}
+
+func (s routeConfigState) same(other routeConfigState) bool {
+	if s.issue != other.issue {
+		return false
+	}
+	if s.file == nil || other.file == nil {
+		return s.file == nil && other.file == nil
+	}
+	return sameConfig(s.file, other.file)
 }
 
 // Only these fields affect Auth.indexSeed for native Codex groups. The group
@@ -130,41 +149,76 @@ func parseRoutes(data []byte) map[string]string {
 
 func sameConfig(a, b os.FileInfo) bool {
 	return a != nil && b != nil && os.SameFile(a, b) &&
-		a.ModTime() == b.ModTime() && a.Size() == b.Size()
+		a.ModTime() == b.ModTime() && a.Size() == b.Size() && a.Mode() == b.Mode()
 }
 
 func (r *upstreamRoutes) lookup(index string) string {
+	host, _ := r.lookupWithWarning(index, false)
+	return host
+}
+
+func (r *upstreamRoutes) lookupWithWarning(index string, warnMiss bool) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	host, state := r.lookupLocked(index)
+	warn := warnMiss && host == "" && (!r.warned || !r.warnState.same(state))
+	if warn {
+		r.warned, r.warnState = true, state
+	}
+	return host, warn
+}
+
+func (r *upstreamRoutes) lookupLocked(index string) (string, routeConfigState) {
 	// Use the host working directory. The request cannot choose a path.
 	const name = "config.yaml"
 	const maxConfigBytes = 2 << 20
 	info, err := os.Stat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxConfigBytes {
-		return ""
+	state := routeConfigState{file: info}
+	if err != nil {
+		state.issue = "stat"
+		return "", state
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxConfigBytes {
+		state.issue = "file"
+		return "", state
 	}
 	if !sameConfig(r.file, info) {
 		f, err := os.Open(name)
 		if err != nil {
-			return ""
+			state.issue = "open"
+			return "", state
 		}
 		defer f.Close()
 		data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
 		defer clear(data)
 		if err != nil || int64(len(data)) != info.Size() {
-			return ""
+			state.issue = "read"
+			return "", state
 		}
 		end, err := f.Stat()
 		if err != nil || !sameConfig(info, end) {
-			return ""
+			state.issue = "changed"
+			return "", state
 		}
 		hosts := parseRoutes(data)
 		if hosts == nil {
-			return ""
+			state.issue = "parse"
+			return "", state
 		}
 		r.hosts, r.file = hosts, info
 	}
-	return r.hosts[index]
+	return r.hosts[index], state
+}
+
+// Only native Codex auth selections can resolve a destination. The caller
+// emits the fixed warning outside the route lock, without request fields.
+func (r *upstreamRoutes) selectedHost(metadata map[string]any) (string, bool) {
+	id, _ := metadata["selected_auth_id"].(string)
+	if !strings.HasPrefix(id, "codex:apikey:") {
+		return "", false
+	}
+	index, _ := metadata["selected_auth_index"].(string)
+	return r.lookupWithWarning(index, true)
 }
 
 func (r *upstreamRoutes) matches(domains []string, metadata map[string]any) bool {

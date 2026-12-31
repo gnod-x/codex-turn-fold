@@ -9,6 +9,9 @@ plugins:
       skip_models:
         - codex-auto-review
       trigger_turns: 80
+      # Optional raw byte threshold; 0 disables early folding.
+      # Before trigger_turns, use fixed steps and keep at least one native step.
+      trigger_bytes: 0
       chunk_turns: 65
       max_old_output_bytes: 16384
       max_old_call_bytes: 16384

@@ -24,6 +24,33 @@
 `config.yaml`（最大 2 MiB），在内存中用配置里的密钥和 API 地址计算匹配索引，仅缓存索引、主机名和文件状态。
 无法识别所选目标时保留原始历史。客户端的 Host 头不参与匹配。更换宿主版本后请复验。
 
+唯一的路由依据是 `selected_auth_id`、`selected_auth_index` 与上述配置文件。请求体、转发头、会话亲和性及其他未经验证的元数据均不参与路由。
+任一域名列表非空、所选鉴权为原生 Codex API key、但索引无法映射时，按配置文件状态最多输出一次固定警告：
+
+```text
+codex-turn-fold route lookup missed selected codex auth; check gateway config path or host compatibility
+```
+
+缺失、不可读、格式无效或映射不兼容均不会默默继续折叠。告警不带密钥、索引、配置内容或请求字段；同一状态下不同请求、重试和插件热加载不会重复告警。配置文件状态改变后可再次告警。已识别但不在名单内的目标不告警。
+
+## 按请求字节提前折叠
+
+`trigger_bytes` 是两个入口共用的折叠参数，在 `plugins.configs.codex-turn-fold` 下配置；独立程序则放在 `fold` 下。默认 `0` 关闭，负数无效。例如：
+
+```yaml
+trigger_bytes: 1048576
+trigger_turns: 80
+chunk_turns: 65
+```
+
+原始请求体达到阈值且不足 `trigger_turns` 时，按 `step = min(15, max(1, chunk_turns / 4))`（整数除法）冻结固定范围，保留至少 `step` 个原生模型块。少于 `2 * step` 块仍透传。默认步长为 15：30 至 44 块始终归档 `1–15`；45 块起追加 `16–30`，第一组 JSON 字节保持稳定。达到 80 块后切回原有 65 块分组，边界相应改变。工具配对保护使用当前分组大小。
+
+这是当前原始请求体大小的触发条件，不是处理后大小上限。Prompt Cache 是否命中仍由上游决定。客户端重发完整未折叠历史时，追加历史通常使原始体积继续增长。
+
+Shared behavior: `trigger_bytes: 0` disables early folding. Before the turn
+threshold, raw request bytes activate fixed sub-epochs on the step grid above,
+with at least one native step. At the turn threshold, normal chunks take precedence.
+
 ## 构建与安装
 
 ```bash
@@ -42,7 +69,7 @@ macOS/Windows 插件不是当前提供的发行目标，不能将 Linux `.so` �
 从源码构建时可写入来源标识和版本：
 
 ```bash
-make plugin VERSION=0.2.4 PLUGIN_REPOSITORY=gnod-x/codex-turn-fold
+make plugin VERSION=0.2.5 PLUGIN_REPOSITORY=gnod-x/codex-turn-fold
 ```
 
 默认来源为 `gnod-x/codex-turn-fold`，GitHub Actions 使用当前 `GITHUB_REPOSITORY`。
@@ -58,11 +85,24 @@ compaction_guard_prefix: "You are performing a CONTEXT CHECKPOINT COMPACTION."
 ```
 
 默认空字符串关闭保护。前缀最多 4096 字节，区分大小写。插件按照 `enabled`、`models` 和 `skip_models` 筛选请求，
-在折叠前检查 `input` 最后一项是否为用户消息，略去正文开头的空白后匹配前缀。保护与 `trigger_turns` 无关。
+在折叠前检查 `input` 最后一项是否为用户消息，略去正文开头的空白后匹配前缀。保护与 `trigger_turns` 或 `trigger_bytes` 是否触发无关。
 普通 SSE、独立程序和单独的 `/responses/compact` 接口不需要这项配置。
 
-请配合要求交接目标、进度、验证证据和后续事项的中英文提示使用。插件对最后一条助手消息检查以上四类关键词、
-至少 160 个可见字符，以及至少 24 个不同词或 45 个不同字母、数字或汉字。其他语言或更短的格式可能被拒绝。
+请配合要求交接目标、进度、验证或分析和后续事项的中英文提示使用。插件对最后一条助手消息检查以下关键词组（不区分英文大小写）：
+
+| 组 | 可匹配关键词 |
+| --- | --- |
+| 目标 | `goal`、`objective`、`目标`、`任务` |
+| 进度 | `completed`、`progress`、`完成`、`状态`、`state` |
+| 后续事项 | `remaining`、`next`、`todo`、`剩余`、`下一步`、`待办` |
+| 验证或分析 | `test`、`validation`、`验证`、`evidence`、`结果`、`verif`、`check`、`finding`、`conclusion`、`decision`、`audit`、`核对`、`核查`、`核验`、`结论`、`发现`、`审查` |
+
+正文至少 160 个可见字符，且至少含 24 个不同词或 45 个不同字母、数字或汉字。默认要求四组全部命中；若前三组核心交接信息全部命中且正文至少 600 个可见字符，可省略第四组关键词，适用于只读研究、架构梳理和文档交接。空白和不可见格式字符不计入可见字符数；长度上限及重复文本检查保持适用。缺少任一核心组仍会拒绝。其他语言或更短的格式可能被拒绝。
+
+Research handoffs may use verification, check, finding, conclusion, decision or
+audit terms. All three core continuity groups plus at least 600 visible characters
+also pass without an explicit fourth-group keyword; shorter handoffs need all four.
+
 完整 JSON 响应通过校验后原样返回。流式响应要求每条 `data:` 行承载一个 JSON 事件，支持跨块分片。
 插件按字节数和 SHA-256 比较已出现的 delta、文本完成、内容块、消息和最终输出，每行最多 1 MiB，
 助手正文合计最多 256 KiB，整条流没有累计字节上限。
@@ -91,8 +131,8 @@ python3 scripts/verify_plugin.py --plugin dist/codex-turn-fold.so --output dist/
 python3 scripts/verify_dual_mode.py --proxy dist/codex-turn-fold --plugin dist/codex-turn-fold.so --output dist/dual-mode.json
 ```
 
-ABI 验证直接调用候选库的导出接口，使用合成数据检查配置、边界、归档稳定性和工具配对。
-双模式验证启动独立程序和本地 mock 上游，与插件导出接口产生的请求逐字节比较。
+ABI 验证默认要求版本 `v0.2.5`（可用 `--expected-version` 覆盖），直接调用候选库的导出接口，使用合成数据检查配置、轮数与字节触发边界、归档稳定性和工具配对。
+双模式验证启动独立程序和本地 mock 上游，与插件导出接口产生的请求逐字节比较，包含 `trigger_bytes` 固定分组、较小步长、原生尾部及轮数模式切换。单元测试另覆盖路由告警去重、只读研究摘要和多语言诊断保留。
 这两项不等于所有 CLIProxyAPI 版本的实际加载验收。首次接入新宿主版本时应另外核对注册、before-auth 和 after-auth 顺序。
 
 卸载时仅移除本插件配置分支和对应二进制，保留其他插件、认证和业务数据。

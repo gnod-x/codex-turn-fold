@@ -11,7 +11,7 @@ import (
 
 const pluginName = "codex-turn-fold"
 
-var pluginVersion = "0.2.4"
+var pluginVersion = "0.2.5"
 var pluginRepository = "gnod-x/codex-turn-fold"
 
 func buildPlugin(configYAML []byte) (pluginapi.Plugin, error) {
@@ -24,7 +24,7 @@ func buildPlugin(configYAML []byte) (pluginapi.Plugin, error) {
 		len(prefix) > 4096 || (prefix != "" && strings.TrimSpace(prefix) == "")) {
 		return pluginapi.Plugin{}, fmt.Errorf("compaction_guard_prefix must be an empty string or a non-blank string up to 4096 bytes")
 	}
-	p := &codexTurnFoldPlugin{cfg: settings, compactionGuardPrefix: prefix}
+	p := &codexTurnFoldPlugin{cfg: settings, routes: &upstreamRoutes{}, compactionGuardPrefix: prefix}
 	caps := pluginapi.Capabilities{RequestInterceptor: p}
 	if p.cfg.Enabled && settings.MaxLargeInFlight > 0 {
 		p.slots = &largeSlots{ids: make(map[string]bool)}
@@ -52,8 +52,9 @@ func pluginMetadata() pluginapi.Metadata {
 		ConfigFields: []pluginapi.ConfigField{
 			{Name: "models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{"gpt-6.1-sol"}, Description: "Case-insensitive allowlist matched against Model or RequestedModel; empty allows every model except skip_models."},
 			{Name: "skip_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{"codex-auto-review"}, Description: "Case-insensitive model names that never fold."},
-			{Name: "trigger_turns", Type: pluginapi.ConfigFieldTypeInteger, Default: 80, Description: "Minimum model-block count before folding starts; must be at least 2."},
-			{Name: "chunk_turns", Type: pluginapi.ConfigFieldTypeInteger, Default: 65, Description: "Frozen model-block count per archive epoch; at least 1 and less than trigger_turns."},
+			{Name: "trigger_turns", Type: pluginapi.ConfigFieldTypeInteger, Default: 80, Description: "Model-block threshold for normal chunk folding; must be at least 2."},
+			{Name: "trigger_bytes", Type: pluginapi.ConfigFieldTypeInteger, Default: 0, Description: "Optional raw request byte threshold to fold sub-chunks before trigger_turns; zero disables byte-triggered folding."},
+			{Name: "chunk_turns", Type: pluginapi.ConfigFieldTypeInteger, Default: 65, Description: "Frozen model-block count per normal archive epoch; at least 1 and less than trigger_turns. Byte-triggered sub-epochs use a derived step."},
 			{Name: "max_old_output_bytes", Type: pluginapi.ConfigFieldTypeInteger, Default: 16384, Description: "UTF-8 head and tail byte cap for archived tool output; zero is unlimited."},
 			{Name: "max_old_call_bytes", Type: pluginapi.ConfigFieldTypeInteger, Default: 16384, Description: "UTF-8 head and tail byte cap for archived tool call input or arguments; zero is unlimited."},
 			{Name: "max_old_message_bytes", Type: pluginapi.ConfigFieldTypeInteger, Default: 65536, Description: "UTF-8 head and tail byte cap for archived user, assistant, developer, or agent text; zero is unlimited."},

@@ -20,6 +20,7 @@ type Config struct {
 	Models               []string `yaml:"models"`
 	SkipModels           []string `yaml:"skip_models"`
 	TriggerTurns         int      `yaml:"trigger_turns"`
+	TriggerBytes         int      `yaml:"trigger_bytes"`
 	ChunkTurns           int      `yaml:"chunk_turns"`
 	MaxOldOutputBytes    int      `yaml:"max_old_output_bytes"`
 	MaxOldCallBytes      int      `yaml:"max_old_call_bytes"`
@@ -54,6 +55,9 @@ func ParseConfig(raw []byte) (Config, error) {
 }
 
 func ValidateConfig(cfg Config) error {
+	if cfg.TriggerBytes < 0 {
+		return fmt.Errorf("trigger_bytes must not be negative")
+	}
 	if cfg.TriggerTurns < 2 {
 		return fmt.Errorf("trigger_turns must be >= 2")
 	}

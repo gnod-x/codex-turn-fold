@@ -1,6 +1,7 @@
 # All secrets are read from environment variables, never from this file.
 listen: 127.0.0.1:8186
-upstream: https://api.openai.com/v1
+# Replace the reserved example hostname with your upstream API address.
+upstream: https://api.example.com/v1
 upstream_key_env: OPENAI_API_KEY
 
 # Optional: clients authenticate with this key instead of the upstream key.
@@ -19,6 +20,9 @@ fold:
   skip_models:
     - codex-auto-review
   trigger_turns: 80
+  # Optional raw byte threshold before trigger_turns; 0 disables it.
+  # Fixed steps: min(15, max(1, chunk_turns / 4)); keep at least one native step.
+  trigger_bytes: 0
   chunk_turns: 65
   max_old_output_bytes: 16384
   max_old_call_bytes: 16384

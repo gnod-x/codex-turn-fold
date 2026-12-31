@@ -52,7 +52,7 @@ func routeFixture(t *testing.T) (*codexTurnFoldPlugin, pluginapi.RequestIntercep
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &codexTurnFoldPlugin{cfg: cfg, guard: &compactGuard{}, compactionGuardPrefix: "checkpoint:"}, pluginapi.RequestInterceptRequest{
+	return &codexTurnFoldPlugin{cfg: cfg, routes: &upstreamRoutes{}, guard: &compactGuard{}, compactionGuardPrefix: "checkpoint:"}, pluginapi.RequestInterceptRequest{
 		RequestID: "retry", Model: "gpt-6.1-sol", RequestedModel: "gpt-6.1-sol",
 		Headers: http.Header{"Host": {"example.test"}, "X-Forwarded-Host": {"example.test"}},
 		Metadata: map[string]any{
